@@ -45,7 +45,7 @@ function publicDashboardRead(request: FastifyRequest): boolean {
   return [
     '/api/aggregator-registry', '/api/authors', '/api/companies', '/api/company-enrichment-tasks', '/api/company-signals',
     '/api/company-social-tasks', '/api/job-boards', '/api/listing-departments', '/api/listing-discovery/jobs',
-    '/api/listing-poll-tasks', '/api/listings', '/api/market/', '/api/monitoring', '/api/opportunities', '/api/rules'
+    '/api/listing-poll-tasks', '/api/listings', '/api/market', '/api/monitoring', '/api/opportunities', '/api/rules'
   ].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 async function auth(request: FastifyRequest, reply: FastifyReply) {
