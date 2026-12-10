@@ -38,6 +38,9 @@ function unauthorized(reply: FastifyReply) { return reply.code(401).header('WWW-
 function publicDashboardRead(request: FastifyRequest): boolean {
   if (request.method !== 'GET') return false;
   const path = request.url.split('?')[0];
+  // The dashboard shell and its static assets are public; only API mutations
+  // and private API reads require the server-side key.
+  if (!path.startsWith('/api/')) return true;
   if (path === '/api/events') return true;
   return [
     '/api/aggregator-registry', '/api/authors', '/api/companies', '/api/company-enrichment-tasks', '/api/company-signals',
