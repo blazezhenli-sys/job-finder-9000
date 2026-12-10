@@ -385,6 +385,11 @@ async function processTask(task: { taskId: string; link: SocialLink }) {
       await pool.query(`UPDATE company_social_posts
         SET analysis=$2, analyzed_at=now(), signal_category=$3, signal_quality=$4, signal_qualifies=$5
         WHERE id=$1 AND analysis IS NULL`, [inserted.rows[0].id, JSON.stringify(result.analysis), result.signalCategory, result.signalQuality, result.qualifies]);
+      const activity = await pool.query(`SELECT p.id, 'social_post' AS activity_type, p.published_at AS activity_at, p.published_at,
+          p.social_link_id, p.platform, p.author_name, p.author_handle, p.author_url, p.source_url, p.text, p.fetched_at,
+          p.analysis, p.signal_category, p.signal_quality, p.signal_qualifies, e.id AS employer_id, e.name AS employer_name
+        FROM company_social_posts p JOIN employers e ON e.id=p.employer_id WHERE p.id=$1`, [inserted.rows[0].id]);
+      if (activity.rows[0]) events.emit('company-activity', activity.rows[0]);
     }
     await finishTask(task.taskId, task.link, { status: 'completed', postsSeen: posts.length, newPosts });
   } catch (error) {

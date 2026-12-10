@@ -15,6 +15,8 @@ import type { AtsProvider, AuthorClassification, JobListingStatus, NormalizedPos
 import { normalizeCompanyDomain } from './listings/identity.js';
 import { getCompanySocialSignals } from './company-signals.js';
 import { normalizeRedlistenWebhook, verifyRedlistenSignature } from './redlisten-webhook.js';
+import { installRealtimeWebSocket } from './realtime.js';
+import { hasPrivateApiKey } from './auth.js';
 
 const app = Fastify({ logger: true });
 const publicDir = path.join(process.cwd(), 'public');
@@ -32,15 +34,21 @@ app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, bo
   }
 });
 
-function unauthorized(reply: FastifyReply) { return reply.code(401).header('WWW-Authenticate', 'Basic realm="Hiring Signals"').send({ error: 'Authentication required' }); }
+function unauthorized(reply: FastifyReply) { return reply.code(401).header('WWW-Authenticate', 'ApiKey realm="Hiring Signals"').send({ error: 'Authentication required' }); }
+function publicDashboardRead(request: FastifyRequest): boolean {
+  if (request.method !== 'GET') return false;
+  const path = request.url.split('?')[0];
+  if (path === '/api/events') return true;
+  return [
+    '/api/aggregator-registry', '/api/authors', '/api/companies', '/api/company-enrichment-tasks', '/api/company-signals',
+    '/api/company-social-tasks', '/api/job-boards', '/api/listing-departments', '/api/listing-discovery/jobs',
+    '/api/listing-poll-tasks', '/api/listings', '/api/market/', '/api/monitoring', '/api/opportunities', '/api/rules'
+  ].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
 async function auth(request: FastifyRequest, reply: FastifyReply) {
   const requestPath = request.url.split('?')[0];
-  if (requestPath === '/api/health' || requestPath === '/api/webhooks/redlisten') return;
-  const header = request.headers.authorization ?? '';
-  if (!header.startsWith('Basic ')) return unauthorized(reply);
-  const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
-  const separator = decoded.indexOf(':');
-  if (separator < 0 || decoded.slice(0, separator) !== config.dashboardUsername || decoded.slice(separator + 1) !== config.dashboardPassword) return unauthorized(reply);
+  if (requestPath === '/api/health' || requestPath === '/api/webhooks/redlisten' || publicDashboardRead(request)) return;
+  if (!hasPrivateApiKey(request.headers, config.privateApiKey)) return unauthorized(reply);
 }
 
 app.addHook('onRequest', auth);
@@ -754,6 +762,8 @@ export async function startServer() {
     await migrate();
     await startDeferredMigrations();
   }
+  const cleanupRealtimeWebSocket = installRealtimeWebSocket(app.server, config.privateApiKey);
+  app.addHook('onClose', async () => cleanupRealtimeWebSocket());
   await app.listen({ port: config.port, host: '0.0.0.0' });
   return app;
 }

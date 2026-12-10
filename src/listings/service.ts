@@ -193,6 +193,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   let engineeringCount = 0;
   const missingCount = existing.rows.filter((row) => row.is_active && !observedIds.includes(row.provider_job_id as string)).length;
   const checkedAt = new Date();
+  const changedListingIds = new Set<string>();
   await withTransaction(async (client) => {
     for (const listing of listings) {
       const analysis = analyzeListing(listing, preferences);
@@ -251,6 +252,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
         RETURNING id`, [board.id, board.provider, listing.providerJobId, listing.title, listing.descriptionHtml ?? '', listing.description, listing.department ?? '', listing.team ?? '', listing.location ?? '', JSON.stringify(listing.secondaryLocations ?? []), listing.remoteMode ?? 'unknown', JSON.stringify(listing.geographicRestrictions ?? []), listing.employmentType ?? '', listing.seniority ?? '', JSON.stringify(listing.compensation ?? {}), compensation.min ?? null, compensation.max ?? null, compensation.currency ?? '', compensation.period ?? '', Boolean(compensation.estimated), listing.applicationUrl, listing.originalUrl, listing.publishedAt, listing.updatedAt, checkedAt, analysis.personalRelevance, JSON.stringify(analysis.relevanceBreakdown), JSON.stringify(analysis.locationSignals), analysis.locationFit, analysis.locationFitScore, JSON.stringify(analysis.locationFitReasons), JSON.stringify(listing.raw), listing.companyName ?? '', JSON.stringify(engineeringSpecialties), JSON.stringify(technologies), classification.jobCategory, classification.primarySpecialty, classification.version, classification.method]);
       const listingId = result.rows[0]?.id as string | undefined ?? previous?.id as string | undefined;
       if (!listingId) throw new Error(`Listing upsert returned no id for ${listing.providerJobId}`);
+      if (result.rows[0]) changedListingIds.add(listingId);
       await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
       const currentCompensation = { min: compensation.min ?? null, max: compensation.max ?? null, currency: compensation.currency ?? '', period: compensation.period ?? '' };
       const currentDescriptionHash = descriptionHash(listing.description);
@@ -270,6 +272,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
     }
     for (const row of existing.rows) {
       if (row.is_active && !observedIds.includes(row.provider_job_id) && Number(row.consecutive_missing_checks) + 1 >= 3) {
+        changedListingIds.add(row.id as string);
         await recordListingEvent(client, row.id, board.id, 'removed', checkedAt, null,
           { isActive: true, jobCategory: row.job_category, specialties: row.engineering_specialties, technologies: row.technologies, locationSignals: row.location_signals, remoteMode: row.remote_mode, employmentType: row.employment_type },
           { isActive: false, jobCategory: row.job_category, specialties: row.engineering_specialties, technologies: row.technologies, locationSignals: row.location_signals, remoteMode: row.remote_mode, employmentType: row.employment_type });
@@ -286,6 +289,30 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
     await client.query(`UPDATE job_boards SET initialized_at=COALESCE(initialized_at, now()), last_successful_poll=now(), last_attempted_poll=now(), last_new_listing_discovered=CASE WHEN $2 > 0 THEN now() ELSE last_new_listing_discovered END, consecutive_failure_count=0, last_error=NULL, updated_at=now() WHERE id=$1`, [board.id, newCount]);
     await client.query(`INSERT INTO listing_board_observations (board_id, listings_seen, active_engineering, new_listings, new_engineering, missing_listings) VALUES ($1,$2,$3,$4,$5,$6)`, [board.id, listings.length, engineeringCount, baseline ? 0 : newCount, baseline ? 0 : newEngineeringCount, missingCount]);
   });
+  if (changedListingIds.size) {
+    const changed = await pool.query(`SELECT l.id, l.board_id, l.provider, l.provider_job_id, l.title, l.description, l.department, l.team, l.location,
+        l.secondary_locations, l.remote_mode, l.geographic_restrictions, l.employment_type, l.seniority, l.compensation,
+        l.compensation_min, l.compensation_max, l.compensation_currency, l.compensation_period, l.compensation_estimated,
+        l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.last_observed_at,
+        l.last_successful_board_check, l.is_active, l.consecutive_missing_checks, l.personal_relevance, l.relevance_breakdown,
+        l.location_signals, l.location_fit, l.location_fit_score, l.location_fit_reasons, l.status, l.company_name,
+        l.engineering_specialties, l.technologies, l.job_category, l.primary_specialty, l.classification_version,
+        l.classification_method, l.updated_at, b.board_identifier, b.status AS board_status, e.id AS employer_id, e.name AS employer_name
+      FROM job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id
+      WHERE l.id = ANY($1::uuid[])`, [[...changedListingIds]]);
+    for (const row of changed.rows) events.emit('listing', { action: row.is_active ? 'changed' : 'removed', listing: row });
+  }
+  const activity = await pool.query(`SELECT ev.id, ev.event_type, ev.observed_at, ev.source_updated_at, ev.previous_value, ev.current_value,
+      l.id AS listing_id, l.title, l.provider, l.board_id, b.board_identifier, e.id AS employer_id, e.name AS employer_name
+    FROM listing_events ev JOIN job_listings l ON l.id=ev.listing_id JOIN job_boards b ON b.id=ev.board_id JOIN employers e ON e.id=b.employer_id
+    WHERE ev.board_id=$1 AND ev.observed_at=$2 ORDER BY ev.id`, [board.id, checkedAt]);
+  for (const row of activity.rows) events.emit('company-activity', { ...row, activity_type: 'listing_event', activity_at: row.observed_at });
+  const observation = await pool.query(`SELECT o.id, 'board_observation' AS activity_type, o.observed_at AS activity_at, o.observed_at,
+      o.board_id, b.board_identifier, b.provider, o.listings_seen, o.active_engineering, o.new_listings, o.new_engineering, o.missing_listings,
+      e.id AS employer_id, e.name AS employer_name
+    FROM listing_board_observations o JOIN job_boards b ON b.id=o.board_id JOIN employers e ON e.id=b.employer_id
+    WHERE o.board_id=$1 AND o.observed_at=$2`, [board.id, checkedAt]);
+  if (observation.rows[0]) events.emit('company-activity', observation.rows[0]);
   const result = { status: 'completed' as const, listingsSeen: listings.length, newListings: newCount };
   await finishPollTask(taskId, result);
   events.emit('listings', { boardId: board.id, provider: board.provider, newCount, count: listings.length });
