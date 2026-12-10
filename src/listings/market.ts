@@ -8,6 +8,7 @@ export type MarketQuery = {
   specialty?: string;
   technology?: string;
   employer?: string;
+  companySize?: string;
   q?: string;
   region?: string;
   country?: string;
@@ -45,6 +46,7 @@ export function marketWhere(query: MarketQuery, values: unknown[], alias = 'l'):
   if (query.specialty) { values.push(query.specialty); conditions.push(`${alias}.engineering_specialties ? $${values.length}`); }
   if (query.technology) { values.push(query.technology); conditions.push(`${alias}.technologies ? $${values.length}`); }
   if (query.employer) { values.push(`%${query.employer}%`); conditions.push(`e.name ILIKE $${values.length}`); }
+  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size = $${values.length}`); }
   if (query.q) { values.push(query.q); conditions.push(`to_tsvector('simple', coalesce(${alias}.title, '') || ' ' || coalesce(${alias}.description, '')) @@ plainto_tsquery('simple', $${values.length})`); }
   if (query.region) { values.push(query.region); conditions.push(`${alias}.location_signals->'regions' ? $${values.length}`); }
   if (query.country) { values.push(query.country); conditions.push(`(${alias}.location_signals->'countries' ? $${values.length} OR ${alias}.location_signals->'locations' ? $${values.length})`); }

@@ -4,7 +4,7 @@ import { extractEmails, type EmailObservation } from './emails.js';
 export type SocialPlatform = 'linkedin' | 'x' | 'github' | 'bluesky' | 'mastodon' | 'youtube' | 'instagram' | 'facebook' | 'tiktok' | 'threads';
 
 export type SocialLink = { platform: SocialPlatform; profileUrl: string; sourceUrl: string };
-export type CompanyEnrichment = { socialLinks: SocialLink[]; careerUrl: string; emails: EmailObservation[]; scannedEmailPageUrls: string[]; pagesFetched: number };
+export type CompanyEnrichment = { socialLinks: SocialLink[]; careerUrl: string; emails: EmailObservation[]; scannedEmailPageUrls: string[]; pagesFetched: number; companySize: string; employeeCount: number | null; companySizeRetryable: boolean; linkedinStatus: 'not_found' | 'fetched' | 'no_data' | 'rate_limited' | 'failed'; websiteError?: string };
 
 const socialHosts: Array<[SocialPlatform, Set<string>]> = [
   ['linkedin', new Set(['linkedin.com'])],
@@ -32,6 +32,31 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 function decodeHtml(value: string): string {
   return value.replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');
+}
+
+export function companySizeFromLinkedInHtml(html: string): string {
+  // LinkedIn public pages may expose this as employee-count-range metadata or
+  // as ordinary About-page text. Treat it as a coarse band, not headcount.
+  const decoded = decodeHtml(html).replace(/\\u002[dD]/g, '-');
+  const range = '(1\\s*(?:-|to)\\s*10|11\\s*(?:-|to)\\s*50|51\\s*(?:-|to)\\s*200|201\\s*(?:-|to)\\s*500|501\\s*(?:-|to)\\s*1,?000|1,?001\\s*(?:-|to)\\s*5,?000|5,?001\\s*(?:-|to)\\s*10,?000|10,?001\\s*\\+|10,?000\\s*\\+)';
+  const labelPattern = new RegExp(`(?:employee[- ]count[- ]range|company[- ]size|employees)[\\s\\S]{0,1000}?${range}`, 'i');
+  const match = decoded.match(labelPattern) ?? decoded.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').match(labelPattern);
+  if (!match) return 'unknown';
+  const band = match[1].replace(/,/g, '').replace(/\s+/g, '').toLowerCase();
+  if (band.startsWith('1-10') || band.startsWith('1to10')) return 'micro';
+  if (band.startsWith('11-50') || band.startsWith('11to50')) return 'small';
+  if (band.startsWith('51-200') || band.startsWith('51to200')) return 'medium';
+  if (band.startsWith('201-500') || band.startsWith('201to500') || band.startsWith('501-1000') || band.startsWith('501to1000')) return 'large';
+  if (band.startsWith('1001-5000') || band.startsWith('1001to5000') || band.startsWith('5001-10000') || band.startsWith('5001to10000')) return 'enterprise';
+  if (band.startsWith('10001+') || band.startsWith('10000+')) return 'mega_enterprise';
+  return 'unknown';
+}
+
+export function employeeCountFromLinkedInHtml(html: string): number | null {
+  const match = html.match(/"numberOfEmployees"\s*:\s*\{\s*"value"\s*:\s*(\d{1,9})\b/i);
+  if (!match) return null;
+  const count = Number(match[1]);
+  return Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 
 function attribute(attributes: string, name: string): string {
@@ -260,23 +285,40 @@ export async function fetchCompanySocialLinks(website: string): Promise<SocialLi
   return (await fetchCompanyEnrichment(website)).socialLinks;
 }
 
-export async function fetchCompanyEnrichment(website: string): Promise<CompanyEnrichment> {
-  const homepage = await fetchCompanyPage(website);
-  if (!homepage.html) return { socialLinks: [], careerUrl: '', emails: [], scannedEmailPageUrls: [homepage.url], pagesFetched: 1 };
-  const pages: Array<{ url: string; html: string }> = [homepage];
-  for (const pageUrl of extractRelevantPageUrls(homepage.html, homepage.url)) {
-    try {
-      const page = await fetchCompanyPage(pageUrl, homepage.url);
-      if (page.html) pages.push(page);
-    } catch {
-      // The homepage remains a successful enrichment source. Failed linked
-      // pages are omitted from the scan so their previous observations remain active.
-    }
+export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = ''): Promise<CompanyEnrichment> {
+  let homepage: { url: string; html: string } | undefined;
+  let websiteError: string | undefined;
+  try { homepage = await fetchCompanyPage(website); }
+  catch (error) { websiteError = error instanceof Error ? error.message : String(error); }
+  const pages: Array<{ url: string; html: string }> = homepage?.html ? [homepage] : [];
+  if (homepage?.html) for (const pageUrl of extractRelevantPageUrls(homepage.html, homepage.url)) {
+    try { const page = await fetchCompanyPage(pageUrl, homepage.url); if (page.html) pages.push(page); }
+    catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
   const socialLinks = [...new Map(pages.flatMap((page) => extractSocialLinks(page.html, page.url)).map((link) => [`${link.platform}:${link.profileUrl}`, link])).values()]
     .sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
   const emails = pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
     .sort((a, b) => a.email.localeCompare(b.email) || a.sourceUrl.localeCompare(b.sourceUrl));
-  return { socialLinks, careerUrl, emails, scannedEmailPageUrls: pages.map((page) => page.url), pagesFetched: pages.length };
+  const linkedInPage = socialLinks.find((link) => link.platform === 'linkedin') ?? (knownLinkedInUrl ? { platform: 'linkedin' as const, profileUrl: knownLinkedInUrl, sourceUrl: website } : undefined);
+  let companySize = 'unknown';
+  let employeeCount: number | null = null;
+  let companySizeRetryable = false;
+  let linkedinStatus: CompanyEnrichment['linkedinStatus'] = linkedInPage ? 'failed' : 'not_found';
+  if (linkedInPage) {
+    try {
+      const linkedIn = await fetchCompanyPage(linkedInPage.profileUrl);
+      if (linkedIn.html) {
+        companySize = companySizeFromLinkedInHtml(linkedIn.html);
+        employeeCount = employeeCountFromLinkedInHtml(linkedIn.html);
+        linkedinStatus = companySize !== 'unknown' || employeeCount !== null ? 'fetched' : 'no_data';
+      }
+    } catch (error) {
+      // Keep rate limited pages eligible for a later size check. Other failures
+      // are recorded as a completed attempt to avoid repeatedly hammering them.
+      companySizeRetryable = /HTTP 429\b/.test(error instanceof Error ? error.message : String(error));
+      linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
+    }
+  }
+  return { socialLinks, careerUrl, emails, scannedEmailPageUrls: pages.map((page) => page.url), pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }

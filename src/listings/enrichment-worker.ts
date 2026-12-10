@@ -9,7 +9,7 @@ let running = false;
 const enrichmentBatchSize = 500;
 const enrichmentScanBatchSize = 1_000;
 
-type EnrichmentResult = { status: 'completed' | 'failed'; linksFound: number; emailsFound: number; pagesFetched: number; careerUrl?: string; error?: string };
+type EnrichmentResult = { status: 'completed' | 'failed'; linksFound: number; emailsFound: number; pagesFetched: number; careerUrl?: string; companySize?: string; employeeCount?: number | null; companySizeRetryable?: boolean; linkedinStatus?: string; error?: string };
 
 type EmployerEnrichmentCandidate = { website?: string; verified_domain?: string; identity_domain?: string };
 
@@ -24,14 +24,21 @@ function enrichmentWebsite(employer: EmployerEnrichmentCandidate): string {
 }
 
 async function finishTask(taskId: string, employerId: string, result: EnrichmentResult) {
-  await pool.query(`UPDATE company_enrichment_tasks SET status=$2, completed_at=now(), links_found=$3, emails_found=$4, pages_fetched=$5, career_url=$6, error=$7 WHERE id=$1`, [taskId, result.status, result.linksFound, result.emailsFound, result.pagesFetched, result.careerUrl ?? '', result.error ?? null]);
+  await pool.query(`UPDATE company_enrichment_tasks SET status=$2, completed_at=now(), links_found=$3, emails_found=$4, pages_fetched=$5, career_url=$6, error=$7, linkedin_status=$8, linkedin_employee_count=$9 WHERE id=$1`, [taskId, result.status, result.linksFound, result.emailsFound, result.pagesFetched, result.careerUrl ?? '', result.error ?? null, result.linkedinStatus ?? 'not_checked', result.employeeCount ?? null]);
   if (result.status === 'completed') {
     await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_last_success_at=now(), social_enrichment_next_at=now() + interval '30 days', social_enrichment_error=NULL,
       email_enrichment_last_attempted_at=now(), email_enrichment_last_success_at=now(), email_enrichment_next_at=now() + interval '30 days', email_enrichment_error=NULL,
-      career_url=COALESCE(NULLIF($2,''), career_url), career_url_source=CASE WHEN $2='' THEN career_url_source ELSE 'company_homepage' END, updated_at=now() WHERE id=$1`, [employerId, result.careerUrl ?? '']);
+      career_url=COALESCE(NULLIF($2,''), career_url), career_url_source=CASE WHEN $2='' THEN career_url_source ELSE 'company_homepage' END,
+      company_size=CASE WHEN company_size IN ('', 'unknown') AND $3 <> 'unknown' THEN $3 ELSE company_size END,
+      employee_count=COALESCE(employee_count, $4),
+      company_size_next_attempt_at=CASE WHEN $5::boolean THEN now() + interval '1 day' ELSE now() + interval '30 days' END,
+      updated_at=now() WHERE id=$1`, [employerId, result.careerUrl ?? '', result.companySize ?? 'unknown', result.employeeCount ?? null, result.companySizeRetryable ?? false]);
   } else {
     await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_next_at=now() + interval '1 day', social_enrichment_error=$2,
-      email_enrichment_last_attempted_at=now(), email_enrichment_next_at=now() + interval '1 day', email_enrichment_error=$2, updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed']);
+      email_enrichment_last_attempted_at=now(), email_enrichment_next_at=now() + interval '1 day', email_enrichment_error=$2,
+      company_size=CASE WHEN company_size IN ('', 'unknown') AND $3 <> 'unknown' THEN $3 ELSE company_size END,
+      employee_count=COALESCE(employee_count, $4), company_size_next_attempt_at=CASE WHEN $5::boolean THEN now() + interval '1 day' ELSE now() + interval '30 days' END,
+      updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed', result.companySize ?? 'unknown', result.employeeCount ?? null, result.companySizeRetryable ?? false]);
   }
   events.emit('company-enrichment-task', { taskId, employerId, ...result });
 }
@@ -41,14 +48,22 @@ async function queueDueTasks(): Promise<Array<{ employerId: string; taskId: stri
   let offset = 0;
   while (queued.length < enrichmentBatchSize) {
     const employers = await pool.query(`SELECT id, website, verified_domain, identity_domain FROM employers
-      WHERE (website <> '' OR verified_domain <> '' OR identity_domain <> '')
-        AND (social_enrichment_next_at IS NULL OR social_enrichment_next_at <= now())
+      WHERE ((website <> '' OR verified_domain <> '' OR identity_domain <> '') OR EXISTS (
+          SELECT 1 FROM company_social_links sl WHERE sl.employer_id=employers.id AND sl.platform='linkedin' AND sl.is_active
+        ))
+        AND ((social_enrichment_next_at IS NULL OR social_enrichment_next_at <= now()) OR (
+          (company_size_next_attempt_at IS NULL OR company_size_next_attempt_at <= now())
+          AND EXISTS (SELECT 1 FROM company_social_links sl WHERE sl.employer_id=employers.id AND sl.platform='linkedin' AND sl.is_active)
+        ))
       ORDER BY social_enrichment_next_at NULLS FIRST, created_at, id
       LIMIT $1 OFFSET $2`, [enrichmentScanBatchSize, offset]);
     if (!employers.rows.length) break;
     for (const employer of employers.rows) {
       if (queued.length >= enrichmentBatchSize) break;
-      if (!enrichmentWebsite(employer)) continue;
+      if (!enrichmentWebsite(employer)) {
+        const linkedin = await pool.query(`SELECT 1 FROM company_social_links WHERE employer_id=$1 AND platform='linkedin' AND is_active LIMIT 1`, [employer.id]);
+        if (!linkedin.rows[0]) continue;
+      }
       const task = await pool.query(`INSERT INTO company_enrichment_tasks (employer_id, status) VALUES ($1,'queued') ON CONFLICT DO NOTHING RETURNING id`, [employer.id]);
       if (task.rows[0]) queued.push({ employerId: employer.id, taskId: task.rows[0].id });
     }
@@ -62,10 +77,11 @@ async function processTask(task: { employerId: string; taskId: string }) {
   await pool.query(`UPDATE company_enrichment_tasks SET status='running', started_at=now() WHERE id=$1`, [task.taskId]);
   events.emit('company-enrichment-task', { taskId: task.taskId, employerId: task.employerId, status: 'running' });
   try {
-    const employer = await pool.query('SELECT website, verified_domain, identity_domain FROM employers WHERE id=$1', [task.employerId]);
+    const employer = await pool.query(`SELECT e.website, e.verified_domain, e.identity_domain,
+      (SELECT profile_url FROM company_social_links WHERE employer_id=e.id AND platform='linkedin' AND is_active ORDER BY last_seen_at DESC LIMIT 1) AS linkedin_url
+      FROM employers e WHERE e.id=$1`, [task.employerId]);
     const website = enrichmentWebsite(employer.rows[0] ?? {});
-    if (!website) throw new Error('Company has no resolved public website');
-    const enrichment = await fetchCompanyEnrichment(website);
+    const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '');
     const links = enrichment.socialLinks;
     const emails = enrichment.emails;
     await withTransaction(async (client) => {
@@ -86,9 +102,9 @@ async function processTask(task: { employerId: string; taskId: string }) {
       await client.query(`UPDATE company_emails AS e SET is_active=EXISTS (SELECT 1 FROM company_email_sources s WHERE s.company_email_id=e.id AND s.is_active)
         WHERE e.employer_id=$1`, [task.employerId]);
     });
-    await finishTask(task.taskId, task.employerId, { status: 'completed', linksFound: links.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl });
+    await finishTask(task.taskId, task.employerId, { status: enrichment.websiteError ? 'failed' : 'completed', linksFound: links.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, error: enrichment.websiteError });
   } catch (error) {
-    await finishTask(task.taskId, task.employerId, { status: 'failed', linksFound: 0, emailsFound: 0, pagesFetched: 0, error: error instanceof Error ? error.message : String(error) });
+    await finishTask(task.taskId, task.employerId, { status: 'failed', linksFound: 0, emailsFound: 0, pagesFetched: 0, error: error instanceof Error ? error.message : String(error), linkedinStatus: 'not_checked' });
   }
 }
 

@@ -100,6 +100,7 @@ function listingMatches(row: Record<string, unknown>, filters: RealtimeFilters):
   const employer = stringValue(filters.employer);
   if (employer && !String(row.employer_name || '').toLowerCase().includes(employer.toLowerCase())) return false;
   if (stringValue(filters.employerId) && row.employer_id !== filters.employerId) return false;
+  if (stringValue(filters.companySize) && row.company_size !== filters.companySize) return false;
   if (stringValue(filters.boardId) && row.board_id !== filters.boardId) return false;
   if (!includesText(`${row.title || ''} ${row.description || ''}`, stringValue(filters.q))) return false;
   const signals = objectValue(row.location_signals);
@@ -166,7 +167,7 @@ const listingSelect = `SELECT l.id, l.board_id, l.provider, l.provider_job_id, l
     l.last_successful_board_check, l.is_active, l.consecutive_missing_checks, l.personal_relevance, l.relevance_breakdown,
     l.location_signals, l.location_fit, l.location_fit_score, l.location_fit_reasons, l.status, l.company_name,
     l.engineering_specialties, l.technologies, l.job_category, l.primary_specialty, l.classification_version,
-    l.classification_method, l.updated_at, b.board_identifier, b.status AS board_status, e.id AS employer_id, e.name AS employer_name
+    l.classification_method, l.updated_at, b.board_identifier, b.status AS board_status, e.id AS employer_id, e.name AS employer_name, e.company_size, e.company_stage
   FROM job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id`;
 
 async function listingHistory(filters: RealtimeFilters, limit: number): Promise<unknown[]> {
@@ -273,13 +274,19 @@ async function companyActivityHistory(filters: RealtimeFilters, limit: number): 
   return rows.sort((a, b) => (dateValue(b.activity_at)?.getTime() ?? 0) - (dateValue(a.activity_at)?.getTime() ?? 0)).slice(0, limit);
 }
 
-function sendEvent(socket: SocketWithSubscriptions, stream: RealtimeStream, data: unknown, event: string): void {
+async function sendEvent(socket: SocketWithSubscriptions, stream: RealtimeStream, data: unknown, event: string): Promise<void> {
   const subscriptions = socket.subscriptions;
   if (!subscriptions) return;
+  let eventData = data;
+  const boardId = stringValue(objectValue(data).boardId);
+  if (stream === 'listings' && boardId && [...subscriptions.values()].some((subscription) => subscription.stream === 'listings' && stringValue(subscription.filters.companySize))) {
+    const result = await pool.query('SELECT e.company_size FROM job_boards b JOIN employers e ON e.id=b.employer_id WHERE b.id=$1', [boardId]);
+    eventData = { ...objectValue(data), company_size: result.rows[0]?.company_size };
+  }
   for (const subscription of subscriptions.values()) {
-    if (subscription.stream !== stream || !matches(stream, data, subscription.filters)) continue;
-    if (subscription.replaying) subscription.queued.push({ event, data });
-    else sendJson(socket, { type: 'event', subscriptionId: subscription.id, stream, event, data });
+    if (subscription.stream !== stream || !matches(stream, eventData, subscription.filters)) continue;
+    if (subscription.replaying) subscription.queued.push({ event, data: eventData });
+    else sendJson(socket, { type: 'event', subscriptionId: subscription.id, stream, event, data: eventData });
   }
 }
 

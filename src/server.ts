@@ -274,12 +274,13 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
 }
 
 app.get('/api/listings', async (request) => {
-  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; department?: string; category?: string; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string };
+  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string; department?: string; category?: string; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string };
   const values: unknown[] = []; const conditions: string[] = [];
   if (provider(query.provider)) { values.push(query.provider); conditions.push(`l.provider = $${values.length}`); }
   if (query.status && listingStatuses.includes(query.status as JobListingStatus)) { values.push(query.status); conditions.push(`l.status = $${values.length}`); }
   if (query.employer) { values.push(`%${query.employer}%`); conditions.push(`e.name ILIKE $${values.length}`); }
   if (query.employerId) { values.push(query.employerId); conditions.push(`e.id = $${values.length}`); }
+  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size = $${values.length}`); }
   if (query.department) { values.push(`%${query.department}%`); conditions.push(`l.department ILIKE $${values.length}`); }
   if (query.category) { values.push(query.category); conditions.push(`COALESCE(NULLIF(l.job_category,''),'unknown') = $${values.length}`); }
   if (query.specialty) { values.push(query.specialty); conditions.push(`l.engineering_specialties ? $${values.length}`); }
@@ -332,7 +333,7 @@ const companySorts: Record<string, string> = {
 };
 
 app.get('/api/companies', async (request) => {
-  const query = request.query as { q?: string; provider?: string; specialty?: string; remote?: string; contract?: string; prospectStatus?: string; sort?: string; limit?: string; offset?: string };
+  const query = request.query as { q?: string; provider?: string; specialty?: string; remote?: string; contract?: string; prospectStatus?: string; companySize?: string; sort?: string; limit?: string; offset?: string };
   const values: unknown[] = [];
   const conditions: string[] = [];
   if (query.q?.trim()) { values.push(`%${query.q.trim()}%`); conditions.push(`e.name ILIKE $${values.length}`); }
@@ -341,6 +342,7 @@ app.get('/api/companies', async (request) => {
   if (query.remote === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l JOIN job_boards filter_b ON filter_b.id=filter_l.board_id WHERE filter_b.employer_id=e.id AND filter_l.is_active AND filter_l.remote_mode='remote')`);
   if (query.contract === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l JOIN job_boards filter_b ON filter_b.id=filter_l.board_id WHERE filter_b.employer_id=e.id AND filter_l.is_active AND lower(filter_l.employment_type) LIKE '%contract%'` + `)`);
   if (query.prospectStatus && ['unreviewed', 'interesting', 'contacted', 'follow_up', 'not_interested'].includes(query.prospectStatus)) { values.push(query.prospectStatus); conditions.push(`e.prospect_status=$${values.length}`); }
+  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size=$${values.length}`); }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const offset = Math.max(0, Number(query.offset) || 0);
@@ -380,7 +382,7 @@ const requirementSpecialties: Record<string, true> = {
 
 app.get('/api/companies/:id', async (request, reply) => {
   const id = (request.params as { id: string }).id;
-  const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
+  const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
   if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
   const [boards, summary, specialties, listings, activity, dailyActivity, storedSignals, events, socialLinks, socialActivity, emails] = await Promise.all([
     pool.query(`SELECT b.*, count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count FROM job_boards b LEFT JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1 GROUP BY b.id ORDER BY b.status, b.provider, b.board_identifier`, [id]),
@@ -427,9 +429,11 @@ app.get('/api/companies/:id/social-activity', async (request) => {
 });
 
 app.patch('/api/companies/:id', async (request, reply) => {
-  const body = request.body as { name?: string; website?: string; verifiedDomain?: string; description?: string; industry?: string; headquarters?: string; companySize?: string; prospectStatus?: string; prospectNotes?: string; followUpAt?: string | null; contactedAt?: string | null };
+  const body = request.body as { name?: string; website?: string; verifiedDomain?: string; description?: string; industry?: string; headquarters?: string; companySize?: string; companyStage?: string; prospectStatus?: string; prospectNotes?: string; followUpAt?: string | null; contactedAt?: string | null };
+  if (body.companySize !== undefined && !['micro', 'small', 'medium', 'large', 'enterprise', 'mega_enterprise', 'unknown'].includes(body.companySize)) return reply.code(400).send({ error: 'Invalid company size' });
+  if (body.companyStage !== undefined && !['early_startup', 'startup', 'scaleup', 'established', 'unknown'].includes(body.companyStage)) return reply.code(400).send({ error: 'Invalid company stage' });
   if (body.prospectStatus !== undefined && !['unreviewed', 'interesting', 'contacted', 'follow_up', 'not_interested'].includes(body.prospectStatus)) return reply.code(400).send({ error: 'Invalid prospect status' });
-  const fields: Array<[string, string | null | undefined]> = [['name', body.name], ['website', body.website], ['verified_domain', body.verifiedDomain], ['description', body.description], ['industry', body.industry], ['headquarters', body.headquarters], ['company_size', body.companySize], ['prospect_status', body.prospectStatus], ['prospect_notes', body.prospectNotes], ['follow_up_at', body.followUpAt], ['contacted_at', body.contactedAt]];
+  const fields: Array<[string, string | null | undefined]> = [['name', body.name], ['website', body.website], ['verified_domain', body.verifiedDomain], ['description', body.description], ['industry', body.industry], ['headquarters', body.headquarters], ['company_size', body.companySize], ['company_stage', body.companyStage], ['prospect_status', body.prospectStatus], ['prospect_notes', body.prospectNotes], ['follow_up_at', body.followUpAt], ['contacted_at', body.contactedAt]];
   const assignments: string[] = [];
   const values: unknown[] = [];
   for (const [field, value] of fields) if (value !== undefined) { values.push(value === null ? null : value.trim()); assignments.push(`${field}=$${values.length}`); }
