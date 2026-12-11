@@ -199,8 +199,11 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     let header = true;
     await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
     const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
+    let heartbeatCount = 0;
     const heartbeat = setInterval(() => {
-      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size }).catch((error) => console.error('ATS discovery progress heartbeat failed', error));
+      heartbeatCount += 1;
+      if (heartbeatCount % 4 === 0) console.warn(`[worker] ATS discovery ${jobId}: waiting on Internet Archive ${domain}; ${rowsSeen} rows received`);
+      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size }).catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
     }, 15_000);
     try { await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
       rowsSeen += 1;
