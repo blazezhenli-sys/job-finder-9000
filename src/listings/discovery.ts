@@ -106,8 +106,11 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
       onResponse?.(response.status);
       if (response.status === 429 || response.status === 403 || response.status >= 500) {
         if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${response.status}`);
-        const retryAfter = Number(response.headers.get('retry-after'));
-        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000)));
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
+        const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000);
+        console.warn(`[worker] ATS archive HTTP ${response.status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         continue;
       }
       if (!response.ok || !response.body) throw new Error(`Archive returned HTTP ${response.status}`);
@@ -123,7 +126,9 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
       return;
     } catch (error) {
       if (attempt + 1 >= retries) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
+      const delayMs = 2 ** attempt * 1000;
+      console.warn(`[worker] ATS archive request attempt ${attempt + 1}/${retries} failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delayMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw new Error(`Archive request failed: ${url}`);
@@ -353,10 +358,12 @@ async function runDiscoveryJob(jobId: string) {
         }, recentSince);
         streamed = true;
       } catch (error) {
+        console.warn(`[worker] ATS discovery ${jobId}: Internet Archive failed for ${provider}; trying Common Crawl (${error instanceof Error ? error.message : String(error)})`);
         try {
           candidates = await commonCrawlCandidates(provider);
         } catch (fallbackError) {
           collectionError = `${provider}: ${fallbackError instanceof Error ? fallbackError.message : error instanceof Error ? error.message : String(error)}`;
+          console.error(`[worker] ATS discovery ${jobId}: Common Crawl failed for ${provider} (${collectionError})`);
           break;
         }
         if (!candidates.length) { collectionError = `${provider}: ${error instanceof Error ? error.message : String(error)}`; break; }
