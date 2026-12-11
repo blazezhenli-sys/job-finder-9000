@@ -35,6 +35,12 @@ export async function startWorkers() {
     await migrate();
     await startDeferredMigrations();
   }
+  if (config.atsDiscoveryOnly) {
+    if (!config.enableListingDiscovery) throw new Error('ATS_DISCOVERY_ONLY=true requires ENABLE_LISTING_DISCOVERY=true');
+    console.warn('[worker] ATS discovery-only mode enabled; other pollers and backfills are disabled');
+    discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
+    return;
+  }
   await loadTechnologyTaxonomy();
   if (config.enablePosts) {
     if (config.enableBluesky) sources.push(new BlueskySource());
