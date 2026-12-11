@@ -254,8 +254,10 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
           if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount, archiveLastUrl: typeof value === 'string' ? value : undefined });
         }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain}; page ${page + 1}/${pageCount})`));
         pageSucceeded = true;
-      } finally { clearInterval(heartbeat); }
-      console.warn(`[worker] ATS discovery ${jobId}: ${pageSucceeded ? 'END' : 'FAIL'} archive page ${page + 1}/${pageCount} (${domain}); ${Date.now() - pageStartedAt}ms; ${rowsSeen} rows total`);
+      } finally {
+        clearInterval(heartbeat);
+        console.warn(`[worker] ATS discovery ${jobId}: ${pageSucceeded ? 'END' : 'FAIL'} archive page ${page + 1}/${pageCount} (${domain}); ${Date.now() - pageStartedAt}ms; ${rowsSeen} rows total`);
+      }
       await flush();
       await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount });
     }
