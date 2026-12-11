@@ -197,15 +197,17 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
     let pending: Candidate[] = [];
     let header = true;
-    await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
-    const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
     let heartbeatCount = 0;
     const heartbeat = setInterval(() => {
       heartbeatCount += 1;
       if (heartbeatCount % 4 === 0) console.warn(`[worker] ATS discovery ${jobId}: waiting on Internet Archive ${domain}; ${rowsSeen} rows received`);
       void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size }).catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
     }, 15_000);
-    try { await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
+    const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
+    try {
+      console.warn(`[worker] ATS discovery ${jobId}: requesting Internet Archive ${domain}`);
+      await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
+      await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
       rowsSeen += 1;
       if (header) { header = false; return; }
       const value = row[0];
@@ -216,7 +218,8 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
       }
       if (pending.length >= 25) await flush();
       if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archiveLastUrl: typeof value === 'string' ? value : undefined });
-    })); } finally { clearInterval(heartbeat); }
+      }));
+    } finally { clearInterval(heartbeat); }
     await flush();
     await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
   }
