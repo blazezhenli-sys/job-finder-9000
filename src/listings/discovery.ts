@@ -125,7 +125,7 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
         controller.abort(error);
         rejectTimeout(error);
       }, timeoutMs);
-      heartbeatHandle = setInterval(() => console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: request still in flight after ${Math.round((Date.now() - attemptStartedAt) / 1000)}s`), 15_000);
+      heartbeatHandle = setInterval(() => console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: request still in flight after ${Math.round((Date.now() - attemptStartedAt) / 1000)}s`), 5_000);
       const shouldRetry = await Promise.race([
         (async () => {
           const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: controller.signal });
@@ -273,7 +273,7 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
           }
           if (pending.length >= 25) await flush();
           if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archiveLastUrl: typeof value === 'string' ? value : undefined });
-        }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain}; page ${page + 1})`));
+        }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} after ${Date.now() - pageStartedAt}ms (${domain}; page ${page + 1})`));
         pageSucceeded = true;
       } finally {
         clearInterval(heartbeat);
