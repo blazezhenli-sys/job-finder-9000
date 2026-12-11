@@ -83,9 +83,14 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
     try {
       const response = await fetch(url, { ...init, headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain', ...(init.headers ?? {}) }, signal: AbortSignal.timeout(timeoutMs) });
       const body = await response.text();
-      if (response.status === 429 || response.status === 403 || response.status >= 500) {
+      if (response.status >= 500) {
+        await response.body?.cancel();
+        throw new Error(`Archive returned HTTP ${response.status}`);
+      }
+      if (response.status === 429 || response.status === 403) {
         if (attempt + 1 >= retries) return { status: response.status, headers: response.headers, body };
-        const retryAfter = Number(response.headers.get('retry-after'));
+        const retryAfterHeader = response.headers.get('retry-after');
+        const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
         await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000)));
         continue;
       }
