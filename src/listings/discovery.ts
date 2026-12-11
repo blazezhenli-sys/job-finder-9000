@@ -101,7 +101,9 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
 async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 2, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries} starting`);
+    console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: waiting for rate-limit slot`);
     await waitForRequestSlot();
+    console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: rate-limit slot acquired; starting fetch`);
     try {
       const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
       onResponse?.(response.status);
