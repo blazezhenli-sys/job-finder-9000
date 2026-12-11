@@ -1,3 +1,4 @@
+import { request as httpsRequest } from 'node:https';
 import { config } from '../config.js';
 import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
@@ -111,8 +112,9 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries} starting`);
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: waiting for rate-limit slot`);
     await waitForRequestSlot();
-    console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: rate-limit slot acquired; starting fetch`);
-    const controller = new AbortController();
+    console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: rate-limit slot acquired; starting HTTPS request`);
+    let request: ReturnType<typeof httpsRequest> | undefined;
+    let receivedChunk = false;
     const attemptStartedAt = Date.now();
     let rejectTimeout!: (error: Error) => void;
     let timeoutHandle: NodeJS.Timeout | undefined;
@@ -121,34 +123,36 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
     try {
       timeoutHandle = setTimeout(() => {
         const error = new Error(`Archive stream attempt ${attempt + 1}/${retries} timed out after ${timeoutMs}ms`);
-        console.error(`[worker] ATS discovery archive fetch timeout (${Date.now() - attemptStartedAt}ms): ${url}`);
-        controller.abort(error);
+        console.error(`[worker] ATS discovery archive HTTPS timeout (${Date.now() - attemptStartedAt}ms): ${url}`);
+        request?.destroy(error);
         rejectTimeout(error);
       }, timeoutMs);
       heartbeatHandle = setInterval(() => console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: request still in flight after ${Math.round((Date.now() - attemptStartedAt) / 1000)}s`), 5_000);
       const shouldRetry = await Promise.race([
         (async () => {
-          const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: controller.signal });
-          onResponse?.(response.status);
-          if (response.status === 429 || response.status === 403 || response.status >= 500) {
-            if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${response.status}`);
-            const retryAfterHeader = response.headers.get('retry-after');
+          const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+            request = httpsRequest(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' } }, resolve);
+            request.once('error', reject);
+            request.end();
+          });
+          const status = response.statusCode ?? 0;
+          onResponse?.(status);
+          if (status === 429 || status === 403 || status >= 500) {
+            if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${status}`);
+            const retryAfterHeader = response.headers['retry-after'];
             const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
             const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 5_000 * 2 ** attempt);
-            console.warn(`[worker] ATS archive HTTP ${response.status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
-            // Do not let a slow or stuck error-body cancellation block discovery's retry.
-            void response.body?.cancel().catch((error) => console.warn(`[worker] ATS archive error-body cancellation failed: ${error instanceof Error ? error.message : String(error)}`));
+            console.warn(`[worker] ATS archive HTTP ${status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
+            response.destroy();
             await new Promise((resolve) => setTimeout(resolve, delayMs));
             console.warn(`[worker] ATS archive retry delay elapsed; continuing to attempt ${attempt + 2}/${retries}`);
             return true;
           }
-          if (!response.ok || !response.body) throw new Error(`Archive returned HTTP ${response.status}`);
-          const reader = response.body.getReader();
+          if (status < 200 || status >= 300) throw new Error(`Archive returned HTTP ${status}`);
           const decoder = new TextDecoder();
-          while (true) {
-            const next = await reader.read();
-            if (next.done) break;
-            await onChunk(decoder.decode(next.value, { stream: true }));
+          for await (const chunk of response) {
+            receivedChunk = true;
+            await onChunk(decoder.decode(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), { stream: true }));
           }
           const remainder = decoder.decode();
           if (remainder) await onChunk(remainder);
@@ -163,7 +167,8 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
     } catch (error) {
       clearTimeout(timeoutHandle);
       clearInterval(heartbeatHandle);
-      if (attempt + 1 >= retries) throw error;
+      request?.destroy();
+      if (receivedChunk || attempt + 1 >= retries) throw error;
       const delayMs = Math.min(30_000, 5_000 * 2 ** attempt);
       console.warn(`[worker] ATS archive request attempt ${attempt + 1}/${retries} failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delayMs}ms`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
