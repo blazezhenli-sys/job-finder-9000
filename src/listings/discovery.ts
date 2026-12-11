@@ -210,12 +210,14 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
   const from = mode === 'recent' ? `&from=${fromDate.toISOString().slice(0, 10).replaceAll('-', '')}` : '';
   let rowsSeen = 0;
   for (const domain of domains[provider]) {
-    const pageSize = 1000;
     const maxPages = 10_000;
-    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=${pageSize}`;
+    // Let the CDX server use its configured page size. Its pageSize parameter
+    // counts zipnum blocks (not result rows) and only permits lowering that
+    // server-side default; requesting 1000 can make the query invalid.
+    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}`;
     let page = 0;
-    let pageRows = pageSize;
-    while (pageRows >= pageSize && page < maxPages) {
+    let pageRows = 1;
+    while (pageRows > 0 && page < maxPages) {
       const endpoint = `https://web.archive.org/cdx/search/cdx?${query}&page=${page}`;
       const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
       let pending: Candidate[] = [];
@@ -255,7 +257,7 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
       await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1 });
       page += 1;
     }
-    if (page === maxPages && pageRows >= pageSize) throw new Error(`Internet Archive pagination exceeded ${maxPages} pages for ${domain}`);
+    if (page === maxPages && pageRows > 0) throw new Error(`Internet Archive pagination exceeded ${maxPages} pages for ${domain}`);
   }
   if (mode === 'recent') {
     for (const domain of domains[provider]) {
