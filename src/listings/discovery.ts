@@ -79,7 +79,6 @@ export function extractAtsBoardsFromText(text: string): Candidate[] {
 
 async function request(url: string, init: RequestInit = {}, retries = 3, timeoutMs = 60_000): Promise<{ status: number; headers: Headers; body: string }> {
   for (let attempt = 0; attempt < retries; attempt += 1) {
-    console.warn(`[worker] ATS archive request attempt ${attempt + 1}/${retries} starting`);
     await waitForRequestSlot();
     try {
       const response = await fetch(url, { ...init, headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain', ...(init.headers ?? {}) }, signal: AbortSignal.timeout(timeoutMs) });
@@ -101,6 +100,7 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
 
 async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 2, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
+    console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries} starting`);
     await waitForRequestSlot();
     try {
       const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
