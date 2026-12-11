@@ -153,8 +153,8 @@ function locations(value: unknown): string[] {
   return value && typeof value === 'object' ? [stringValue((value as { name?: unknown }).name)].filter(Boolean) : [stringValue(value)].filter(Boolean);
 }
 
-async function json(url: string): Promise<unknown> {
-  const response = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': userAgent }, signal: AbortSignal.timeout(25_000) });
+async function json(url: string, init: RequestInit = {}): Promise<unknown> {
+  const response = await fetch(url, { ...init, headers: { Accept: 'application/json', 'User-Agent': userAgent, ...(init.headers ?? {}) }, signal: init.signal ?? AbortSignal.timeout(25_000) });
   if (!response.ok) throw new Error(`ATS request returned HTTP ${response.status}`);
   return await response.json();
 }
@@ -229,6 +229,76 @@ export class LeverAdapter implements AtsAdapter {
   }
 }
 
+function objects(value: unknown): Record<string, unknown>[] { return Array.isArray(value) ? value.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')) : []; }
+function mapped(value: Record<string, unknown>, provider: AtsProvider): NormalizedJobListing {
+  const html = stringValue(value.descriptionHtml || value.description || value.jobDescription || value.content || value.descriptionText);
+  const description = stripListingHtml(html);
+  const loc = record(value.location); const location = stringValue(value.locationText || value.locationName || value.city || loc?.name || loc?.city || value.location);
+  const url = stringValue(value.applyUrl || value.applicationUrl || value.jobUrl || value.url || value.externalPath || value.absolute_url || value.career_page_url);
+  const id = value.id || value.jobId || value.requisitionId || value.externalPath || value.shortcode || value.hash || url;
+  const title = value.title || value.name || value.jobTitle || value.position_name || value.Posting_Title || value.Job_Opening_Name;
+  return { providerJobId: String(id), companyName: stringValue(value.companyName || value.company || value.organizationName), title: stringValue(title), descriptionHtml: html, description, department: stringValue(value.department || value.category || value.departmentName), team: stringValue(value.team), location, secondaryLocations: [], remoteMode: workMode([location, description].join('\n'), value.workplaceType || value.remoteType || (value.telecommuting ? 'remote' : undefined)), employmentType: stringValue(value.employmentType || value.type || value.timeType || value.employment_type || value.Job_Type), compensation: compensationForAts(provider, value, description), applicationUrl: url, originalUrl: stringValue(value.jobUrl || value.url || value.externalPath || url), publishedAt: date(value.publishedAt || value.postedOn || value.createdAt || value.first_published || value.postingDate || value.published_on || value.Date_Opened), updatedAt: date(value.updatedAt || value.modifiedAt || value.updated_at), raw: value };
+}
+function htmlJobs(html: string): Record<string, unknown>[] {
+  const sf = /jobDisplayShell/i.test(html) ? html : '';
+  if (sf) {
+    const pick = (patterns: RegExp[]) => { for (const pattern of patterns) { const found = sf.match(pattern)?.[1]; if (found) return found.replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/\s+/g, ' ').trim(); } return ''; };
+    const title = pick([/<[^>]+class=["'][^"']*(?:jobTitle|job-title)[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i, /<h1[^>]*>([\s\S]*?)<\/h1>/i]);
+    const description = pick([/<[^>]+class=["'][^"']*(?:jobDescription|job-description)[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i]);
+    const location = pick([/<[^>]+class=["'][^"']*(?:jobLocation|job-location)[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i]);
+    const url = sf.match(/href=["']([^"']*(?:job|apply)[^"']*)["']/i)?.[1] || '';
+    if (title) return [{ id: url || title, title, description, location, jobUrl: url }];
+  }
+  for (const match of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { const parsed = JSON.parse(match[1]); const items = Array.isArray(parsed) ? parsed : [parsed]; const jobs = items.flatMap((item) => item?.['@type'] === 'JobPosting' ? [item] : Array.isArray(item?.['@graph']) ? item['@graph'].filter((entry: Record<string, unknown>) => entry?.['@type'] === 'JobPosting') : []); if (jobs.length) return objects(jobs).map((job) => ({ ...job, id: job.identifier && typeof job.identifier === 'object' ? (job.identifier as Record<string, unknown>).value : job.url, title: job.title, description: job.description, location: (job.jobLocation as Record<string, unknown> | undefined)?.address, jobUrl: job.url, publishedAt: job.datePosted, employmentType: job.employmentType })); } catch {}
+  }
+  const zoho = html.match(/id=["']jobs["'][^>]*value=["']([^"']*)["']/i)?.[1];
+  if (zoho) { try { return objects(JSON.parse(zoho.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'))); } catch {} }
+  const matches = [...html.matchAll(/(?:jobs|jobPostings|openings)\s*=\s*(?:JSON\.parse\()?['"]([^'"]+)['"]/gi)];
+  for (const match of matches) { try { const parsed = JSON.parse(match[1].replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\'/g, "'")); if (Array.isArray(parsed)) return objects(parsed); } catch {} }
+  return [];
+}
+export function parseAdditionalJobs(provider: AtsProvider, payload: unknown): NormalizedJobListing[] {
+  const root = record(payload); let rows: Record<string, unknown>[] = [];
+  if (typeof payload === 'string') rows = htmlJobs(payload);
+  else if (provider === 'workday') rows = objects(root?.jobPostings).map((j) => ({ ...j, id: j.externalPath || j.jobReqId, title: j.title, description: j.jobDescription, location: j.location, jobUrl: j.externalUrl || j.externalPath, employmentType: j.timeType, postedOn: j.startDate }));
+  else if (provider === 'zoho_recruit') rows = objects(root?.jobs).map((j) => ({ ...j, id: j.id || j.Job_Opening_ID, title: j.Posting_Title || j.Job_Opening_Name, description: j.Job_Description, location: [j.City, j.State, j.Country].filter(Boolean).join(', '), jobUrl: j.url || j.Job_Url, employmentType: j.Job_Type, postedOn: j.Date_Opened }));
+  else if (provider === 'manatal') rows = objects(root?.results || root?.jobs || root?.data);
+  else if (provider === 'workable') rows = objects(root?.jobs || root?.results || root?.jobListings);
+  else if (provider === 'bamboohr') rows = objects(root?.result || root?.jobs).map((j) => ({ ...j, title:j.jobOpeningName || j.title, description:j.description || j.jobDescription, location:j.location || j.city, id:j.id || j.jobId }));
+  else rows = objects(root?.jobs || root?.results || root?.data);
+  return rows.map((row) => mapped(row, provider)).filter((job) => job.title && job.providerJobId);
+}
+async function text(url: string, init?: RequestInit): Promise<string> { const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json,text/html' }, signal: AbortSignal.timeout(30_000), ...init }); if (!response.ok) throw new Error(`ATS request returned HTTP ${response.status}`); return response.text(); }
+export class AdditionalAdapter implements AtsAdapter {
+  constructor(readonly provider: AtsProvider) {}
+  async fetch(board: Pick<JobBoard, 'boardIdentifier'>) {
+    const id = board.boardIdentifier;
+    if (this.provider === 'workday') {
+      const [host, tenant, site] = id.split('|'); const base = `https://${host}/wday/cxs/${tenant}/${site}`; const all: NormalizedJobListing[] = [];
+      for (let offset = 0; offset < 2000; offset += 20) {
+        const response = await json(`${base}/jobs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appliedFacets: {}, limit: 20, offset, searchText: '' }) });
+        const rawRows = objects(record(response)?.jobPostings);
+        const rows = await Promise.all(rawRows.map(async (job) => {
+          const path = stringValue(job.externalPath);
+          let info: Record<string, unknown> = {};
+          if (path) { try { info = record(await json(`${base}${path.startsWith('/') ? path : `/${path}`}`))?.jobPostingInfo as Record<string, unknown> ?? {}; } catch {} }
+          return mapped({ ...job, ...info, id: job.externalPath || job.jobReqId, title: info.title || job.title, description: info.jobDescription || job.jobDescription, location: info.location || job.locationsText || job.location, jobUrl: info.externalUrl || `https://${host}${path}`, employmentType: info.timeType || job.timeType, postedOn: info.startDate || job.postedOn }, this.provider);
+        }));
+        all.push(...rows.filter((job) => job.title && job.providerJobId)); if (rawRows.length < 20) break;
+      }
+      return all;
+    }
+    if (this.provider === 'workable') return parseAdditionalJobs(this.provider, await json(`https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(id)}`));
+    if (this.provider === 'bamboohr') { const result = await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/list`); const root=record(result); const rows=objects(root?.result); const details=await Promise.all(rows.map(async (j) => { const detail=record(await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/${encodeURIComponent(String(j.id))}/detail`)) ?? {}; return { ...j, ...detail, id:j.id, title:j.title, jobUrl:`https://${id}.bamboohr.com/careers/${j.id}` }; })); return details.map((j)=>mapped(j,this.provider)).filter((j)=>j.title&&j.providerJobId); }
+    if (this.provider === 'manatal') { const rows: Record<string,unknown>[]=[]; for(let page=1;page<=100;page++){ const data=record(await json(`https://api.manatal.com/open/v3/career-page/${encodeURIComponent(id)}/jobs/?page=${page}&page_size=100`)); const items=objects(data?.results); rows.push(...items); if(!data?.next||!items.length) break; } return rows.map((j)=>mapped({ ...j, id:j.id||j.hash, title:j.position_name, jobUrl:j.career_page_url, description:j.description, location:[j.city,j.country].filter(Boolean).join(', ') },this.provider)).filter((j)=>j.title&&j.providerJobId); }
+    if (this.provider === 'zoho_recruit') return parseAdditionalJobs(this.provider, await text(`https://${id}/jobs/Careers`));
+    if (this.provider === 'successfactors') return parseAdditionalJobs(this.provider, await text(id));
+    if (this.provider === 'jazzhr') return parseAdditionalJobs(this.provider, await text(id.startsWith('http') ? id : `https://${id}/apply`));
+    return [];
+  }
+}
+
 export class RemotiveAdapter implements AtsAdapter {
   readonly provider = 'remotive' as const;
   async fetch(board: JobBoard) { return parseRemotiveJobs(await json(`https://remotive.com/api/remote-jobs?limit=100`)); }
@@ -244,7 +314,7 @@ export class AdzunaAdapter implements AtsAdapter {
   }
 }
 
-export function adapterFor(provider: AtsProvider): AtsAdapter { return provider === 'greenhouse' ? new GreenhouseAdapter() : provider === 'ashby' ? new AshbyAdapter() : provider === 'lever' ? new LeverAdapter() : provider === 'remotive' ? new RemotiveAdapter() : new AdzunaAdapter(); }
+export function adapterFor(provider: AtsProvider): AtsAdapter { return provider === 'greenhouse' ? new GreenhouseAdapter() : provider === 'ashby' ? new AshbyAdapter() : provider === 'lever' ? new LeverAdapter() : provider === 'remotive' ? new RemotiveAdapter() : provider === 'adzuna' ? new AdzunaAdapter() : new AdditionalAdapter(provider); }
 
 /** Fetch a board through the same provider-specific GET path used by polling. */
 export async function fetchAtsBoard(provider: AtsProvider, boardIdentifier: string): Promise<NormalizedJobListing[]> {

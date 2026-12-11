@@ -5,7 +5,7 @@ export type AuthorClassification = 'unknown' | 'aggregator' | 'employer' | 'legi
 export type WorkMode = 'remote' | 'hybrid' | 'onsite' | 'unknown';
 export type LocationConstraint = 'allowed' | 'restricted' | 'unknown';
 export type LocationFit = 'excellent' | 'good' | 'possible' | 'poor' | 'unknown';
-export type AtsProvider = 'greenhouse' | 'ashby' | 'lever' | 'remotive' | 'adzuna';
+export type AtsProvider = 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal' | 'remotive' | 'adzuna';
 export type BoardStatus = 'active' | 'disabled';
 export type JobListingStatus = 'new' | 'saved' | 'dismissed' | 'applied';
 

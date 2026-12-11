@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { extractCompensationFromText, normalizeCompensation, parseAdzunaJobs, parseAshbyJobs, parseGreenhouseJobs, parseLeverJobs, parseRemotiveJobs, stripListingHtml } from './ats.js';
+import { extractCompensationFromText, normalizeCompensation, parseAdzunaJobs, parseAshbyJobs, parseGreenhouseJobs, parseLeverJobs, parseRemotiveJobs, stripListingHtml, parseAdditionalJobs } from './ats.js';
 
 describe('ATS adapters', () => {
+  it('normalizes public job records from the additional ATS providers', () => {
+    expect(parseAdditionalJobs('workday', { jobPostings: [{ externalPath: '/job/eng/req-1', title: 'Engineer', locationsText: 'Taipei', jobDescription: '<p>Remote</p>' }] })[0]).toMatchObject({ providerJobId: '/job/eng/req-1', title: 'Engineer', description: 'Remote' });
+    expect(parseAdditionalJobs('workable', { jobs: [{ shortcode: 'ABC', title: 'Designer', application_url: 'https://apply.workable.com/a/j/ABC' }] })[0]).toMatchObject({ providerJobId: 'ABC', title: 'Designer' });
+    expect(parseAdditionalJobs('manatal', { results: [{ id: 7, position_name: 'Analyst' }] })[0]).toMatchObject({ providerJobId: '7', title: 'Analyst' });
+    expect(parseAdditionalJobs('bamboohr', { result: [{ id: 9, jobOpeningName: 'Recruiter' }] })[0]).toMatchObject({ providerJobId: '9', title: 'Recruiter' });
+  });
+  it('parses JobPosting JSON-LD from public career pages', () => {
+    expect(parseAdditionalJobs('jazzhr', '<script type="application/ld+json">{"@type":"JobPosting","title":"Engineer","url":"https://acme.applytojob.com/apply/eng"}</script>')[0]).toMatchObject({ title: 'Engineer' });
+  });
+  it('parses a SuccessFactors job detail page without an embedded API payload', () => {
+    const page = '<div class="jobDisplayShell"><h1 class="jobTitle">Platform Engineer</h1><div class="jobLocation">Taipei</div><div class="jobDescription"><p>Build platforms</p></div></div>';
+    expect(parseAdditionalJobs('successfactors', page)[0]).toMatchObject({ title: 'Platform Engineer', location: 'Taipei', description: 'Build platforms' });
+  });
   it('normalizes structured and free-text compensation', () => {
     expect(normalizeCompensation({ min: 100000, max: 140000, currency: 'USD', interval: 'year' })).toMatchObject({ min: 100000, max: 140000, currency: 'USD', period: 'year' });
     expect(normalizeCompensation('$120k - $150k USD per year')).toMatchObject({ min: 120000, max: 150000, currency: 'USD', period: 'year' });

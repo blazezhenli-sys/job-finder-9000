@@ -255,13 +255,26 @@ app.get('/api/opportunities/:id', async (request, reply) => {
   return result.rows[0];
 });
 
-const atsProviders: AtsProvider[] = ['greenhouse', 'ashby', 'lever', 'remotive', 'adzuna'];
+const atsProviders: AtsProvider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal', 'remotive', 'adzuna'];
 const listingStatuses: JobListingStatus[] = ['new', 'saved', 'dismissed', 'applied'];
 function provider(value: unknown): value is AtsProvider { return typeof value === 'string' && atsProviders.includes(value as AtsProvider); }
 function boardIdentifier(value: unknown, providerName: AtsProvider): string {
-  const raw = String(value ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const input = String(value ?? '').trim();
+  const raw = input.replace(/^https?:\/\//i, '').replace(/\/$/, '');
   if (!raw) return '';
   const parts = raw.split('/').filter(Boolean);
+  if (providerName === 'workday') {
+    const host = parts[0]?.toLowerCase() ?? '';
+    if (host.includes('myworkdayjobs.com')) {
+      const path = parts.slice(1); const locale = path.findIndex((part) => /^en[-_]\w+$/i.test(part));
+      const cxs = path.indexOf('cxs');
+      const tenant = cxs >= 0 ? path[cxs + 1] : locale >= 0 ? path[locale + 1] : path[0];
+      const site = cxs >= 0 ? path[cxs + 2] : 'External';
+      return tenant ? `${host}|${tenant}|${site || 'External'}` : '';
+    }
+    return raw;
+  }
+  if (providerName === 'successfactors') { try { const url = new URL(input); return url.origin; } catch {} }
   if (parts.length === 1) return raw;
   if (providerName === 'greenhouse' && parts[0] === 'boards.greenhouse.io') return parts[1] ?? '';
   if (providerName === 'ashby' && parts[0] === 'jobs.ashbyhq.com') return parts[1] ?? '';
@@ -270,6 +283,11 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
   if (providerName === 'greenhouse' && parts.includes('job_board')) return parts[parts.indexOf('job_board') + 1] ?? '';
   if (providerName === 'ashby' && parts.includes('job-board')) return parts[parts.indexOf('job-board') + 1] ?? '';
   if (providerName === 'lever' && parts[0] === 'jobs.lever.co') return parts[1] ?? '';
+  if (providerName === 'workable' && parts[0].endsWith('.workable.com')) return parts[0].split('.')[0];
+  if (providerName === 'bamboohr' && parts[0].endsWith('.bamboohr.com')) return parts[0].split('.')[0];
+  if (providerName === 'manatal' && parts[0] === 'careers-page.com') return parts[1] ?? '';
+  if (providerName === 'jazzhr') return parts[0].includes('.applytojob.com') ? parts[0] : raw;
+  if (providerName === 'zoho_recruit') return parts[0].includes('.zohorecruit.com') ? parts[0] : raw;
   return parts.at(-1) ?? '';
 }
 
@@ -551,7 +569,7 @@ app.post('/api/job-boards', async (request, reply) => {
   const board = await withTransaction(async (client) => {
     const companyWebsite = body.companyWebsite?.trim() ?? '';
     const employer = await client.query(`INSERT INTO employers (name, website, identity_domain, identity_name_source, identity_domain_source) VALUES ($1,$2,$3,'manual',CASE WHEN $3='' THEN 'legacy' ELSE 'manual' END) ON CONFLICT (name, website) DO UPDATE SET updated_at=now() RETURNING id`, [employerName, companyWebsite, normalizeCompanyDomain(companyWebsite)]);
-    const host = body.provider === 'greenhouse' ? 'boards.greenhouse.io' : body.provider === 'ashby' ? 'jobs.ashbyhq.com' : body.provider === 'lever' ? 'jobs.lever.co' : body.provider === 'remotive' ? 'remotive.com/remote-jobs' : 'adzuna.com';
+  const host = body.provider === 'greenhouse' ? 'boards.greenhouse.io' : body.provider === 'ashby' ? 'jobs.ashbyhq.com' : body.provider === 'lever' ? 'jobs.lever.co' : body.provider === 'workday' ? identifier.split('|')[0] : body.provider === 'workable' ? `apply.workable.com/${identifier}` : body.provider === 'jazzhr' ? identifier : body.provider === 'successfactors' ? identifier.replace(/^https?:\/\//, '') : body.provider === 'bamboohr' ? `${identifier}.bamboohr.com/careers` : body.provider === 'zoho_recruit' ? `${identifier}/jobs/Careers` : body.provider === 'manatal' ? `careers-page.com/${identifier}` : body.provider === 'remotive' ? 'remotive.com/remote-jobs' : 'adzuna.com';
     const result = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=EXCLUDED.employer_id, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [employer.rows[0].id, body.provider, identifier, body.boardUrl?.trim() || `https://${host}/${identifier}`, body.discoverySource?.trim() || 'manual', Math.max(60, Number(body.pollingIntervalSeconds) || 3_600)]);
     return result.rows[0];
   });

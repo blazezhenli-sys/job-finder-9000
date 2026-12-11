@@ -6,15 +6,15 @@ import { fetchAtsBoard } from './ats.js';
 import { resolveAtsBoardIdentity } from './identity.js';
 import { ensureEmployerForBoard } from './employer-resolution.js';
 
-export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever'>;
+export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
 type DiscoveryMode = 'full' | 'recent';
 type Candidate = { provider: DiscoveryProvider; identifier: string; boardUrl: string; sourceUrl: string; source: string; metadata?: Record<string, unknown> };
 
-const providers: DiscoveryProvider[] = ['greenhouse', 'ashby', 'lever'];
+const providers: DiscoveryProvider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal'];
 const domains: Record<DiscoveryProvider, string[]> = {
   greenhouse: ['boards.greenhouse.io', 'job-boards.greenhouse.io'],
   ashby: ['jobs.ashbyhq.com'],
-  lever: ['jobs.lever.co']
+  lever: ['jobs.lever.co'], workday: ['myworkdayjobs.com'], workable: ['apply.workable.com'], jazzhr: ['applytojob.com'], successfactors: ['successfactors.com'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
 };
 const junk = new Set(['_next', 'api', 'static', 'assets', 'meeting', 'b', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
 const slugShape = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$/;
@@ -28,7 +28,8 @@ let discoveryRetryTimer: NodeJS.Timeout | undefined;
 function publicBoardUrl(provider: DiscoveryProvider, identifier: string) {
   if (provider === 'greenhouse') return `https://boards.greenhouse.io/${encodeURIComponent(identifier)}`;
   if (provider === 'ashby') return `https://jobs.ashbyhq.com/${encodeURIComponent(identifier)}`;
-  return `https://jobs.lever.co/${encodeURIComponent(identifier)}`;
+  if (provider === 'lever') return `https://jobs.lever.co/${encodeURIComponent(identifier)}`;
+  return `https://${identifier}`;
 }
 
 function plausible(identifier: string, provider: DiscoveryProvider) {
@@ -40,11 +41,30 @@ export function extractAtsBoardFromUrl(value: string): Candidate | null {
   let url: URL;
   try { url = new URL(value); } catch { return null; }
   const host = url.hostname.toLowerCase();
-  const provider = (Object.entries(domains).find(([, hosts]) => hosts.includes(host))?.[0] ?? '') as DiscoveryProvider;
+  if (host.endsWith('.myworkdayjobs.com')) {
+    const siteIndex = url.pathname.split('/').filter(Boolean).indexOf('wday');
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (siteIndex >= 0 && parts[siteIndex + 1] === 'cxs' && parts[siteIndex + 2] && parts[siteIndex + 3]) {
+      const identifier = `${host}|${parts[siteIndex + 2]}|${parts[siteIndex + 3]}`;
+      return { provider: 'workday', identifier, boardUrl: value, sourceUrl: value, source: 'url' };
+    }
+    const jobParts = url.pathname.split('/').filter(Boolean);
+    const localeIndex = jobParts.findIndex((part) => /^en[-_]\w+$/i.test(part));
+    if (localeIndex >= 0 && jobParts[localeIndex + 1] && jobParts.length > localeIndex + 2) {
+      const identifier = `${host}|${jobParts[localeIndex + 1]}|External`;
+      return { provider: 'workday', identifier, boardUrl: value, sourceUrl: value, source: 'url' };
+    }
+  }
+  if (host.endsWith('.bamboohr.com')) return { provider: 'bamboohr', identifier: host.split('.')[0], boardUrl: `https://${host}/careers`, sourceUrl: value, source: 'url' };
+  if (host.endsWith('.applytojob.com')) return { provider: 'jazzhr', identifier: host, boardUrl: `https://${host}/apply`, sourceUrl: value, source: 'url' };
+  if (host.endsWith('.zohorecruit.com') && url.pathname.toLowerCase().startsWith('/jobs/careers')) return { provider: 'zoho_recruit', identifier: host, boardUrl: `https://${host}/jobs/Careers`, sourceUrl: value, source: 'url' };
+  if (host === 'apply.workable.com' && url.pathname.split('/').filter(Boolean).length >= 2) { const account = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'workable', identifier: account, boardUrl: `https://apply.workable.com/${account}`, sourceUrl: value, source: 'url' }; }
+  if (host === 'careers-page.com' && url.pathname.split('/').filter(Boolean)[0]) { const slug = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'manatal', identifier: slug, boardUrl: `https://careers-page.com/${slug}`, sourceUrl: value, source: 'url' }; }
+  const provider = (Object.entries(domains).find(([, hosts]) => hosts.some((domain) => host === domain || host.endsWith(`.${domain}`)))?.[0] ?? '') as DiscoveryProvider;
   if (!provider) return null;
   const identifier = decodeURIComponent(url.pathname.replace(/^\/+/, '').split('/')[0] ?? '').trim();
   if (!identifier || !plausible(identifier, provider)) return null;
-  return { provider, identifier, boardUrl: publicBoardUrl(provider, identifier), sourceUrl: value, source: 'url' };
+  return { provider, identifier: provider === 'successfactors' ? url.origin : identifier, boardUrl: provider === 'successfactors' ? url.origin : publicBoardUrl(provider, identifier), sourceUrl: value, source: 'url' };
 }
 
 export function extractAtsBoardsFromText(text: string): Candidate[] {
@@ -233,12 +253,12 @@ async function extractExistingOpportunityUrls(jobId: string, since?: Date) {
 }
 
 async function importCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string }) {
-  const identity = await resolveAtsBoardIdentity(row.provider, row.board_identifier, [], row.employer_name);
+    const identity = ['greenhouse', 'ashby', 'lever'].includes(row.provider) ? await resolveAtsBoardIdentity(row.provider as 'greenhouse' | 'ashby' | 'lever', row.board_identifier, [], row.employer_name) : { name: row.employer_name, confidence: 'low' as const, sources: [], evidence: {} };
   await withTransaction(async (client) => {
     const existingBoard = await client.query('SELECT id, employer_id FROM job_boards WHERE provider=$1 AND board_identifier=$2', [row.provider, row.board_identifier]);
     const employerId = await ensureEmployerForBoard(client, {
       currentEmployerId: existingBoard.rows[0]?.employer_id ?? null,
-      provider: row.provider,
+      provider: row.provider as 'greenhouse' | 'ashby' | 'lever',
       boardIdentifier: row.board_identifier,
       identity,
       provisionalName: row.employer_name || row.board_identifier
