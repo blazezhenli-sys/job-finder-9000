@@ -202,45 +202,52 @@ function addUrl(seen: Map<string, Candidate>, provider: DiscoveryProvider, url: 
   if (!seen.has(key)) seen.set(key, { ...candidate, source, metadata });
 }
 
-async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMode, jobId: string, onProgress: (progress: { archiveDomain: string; archiveRowsSeen: number; archiveCandidatesFound: number; archiveLastUrl?: string }) => Promise<void>, since?: Date) {
+async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMode, jobId: string, onProgress: (progress: { archiveDomain: string; archiveRowsSeen: number; archiveCandidatesFound: number; archivePage?: number; archivePages?: number; archiveLastUrl?: string }) => Promise<void>, since?: Date) {
   const seen = new Map<string, Candidate>();
   const fromDate = since ?? new Date(Date.now() - 30 * 86_400_000);
   const from = mode === 'recent' ? `&from=${fromDate.toISOString().slice(0, 10).replaceAll('-', '')}` : '';
   let rowsSeen = 0;
   for (const domain of domains[provider]) {
-    const endpoint = `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}`;
-    const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
-    let pending: Candidate[] = [];
-    let header = true;
-    let heartbeatCount = 0;
-    const heartbeat = setInterval(() => {
-      heartbeatCount += 1;
-      console.warn(`[worker] ATS discovery ${jobId}: archive heartbeat ${domain}; ${rowsSeen} rows; DB pool total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount}`);
-      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size })
-        .then(() => console.warn(`[worker] ATS discovery ${jobId}: progress write succeeded (${domain})`))
-        .catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
-    }, 15_000);
-    const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
-    try {
-      console.warn(`[worker] ATS discovery ${jobId}: requesting Internet Archive ${domain}`);
-      await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
-      console.warn(`[worker] ATS discovery ${jobId}: progress initialized; sending archive request (${domain})`);
-      await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
-      rowsSeen += 1;
-      if (header) { header = false; return; }
-      const value = row[0];
-      if (typeof value === 'string') {
-        const before = seen.size;
-        addUrl(seen, provider, value, 'internet_archive_cdx', { domain, mode });
-        if (seen.size > before) pending.push(seen.get(`${provider}:${extractAtsBoardFromUrl(value)?.identifier.toLowerCase()}`)!);
-      }
-      if (pending.length >= 25) await flush();
-      if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archiveLastUrl: typeof value === 'string' ? value : undefined });
-      }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain})`));
-      console.warn(`[worker] ATS discovery ${jobId}: archive stream ended (${domain}; ${rowsSeen} rows)`);
-    } finally { clearInterval(heartbeat); }
-    await flush();
-    await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
+    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=1`;
+    console.warn(`[worker] ATS discovery ${jobId}: requesting Internet Archive page count (${domain})`);
+    const countResponse = await request(`https://web.archive.org/cdx/search/cdx?${query}&showNumPages=true`);
+    if (countResponse.status < 200 || countResponse.status >= 300) throw new Error(`Archive page count returned HTTP ${countResponse.status}`);
+    const pageCount = Number(countResponse.body.trim());
+    if (!Number.isInteger(pageCount) || pageCount < 0) throw new Error(`Archive returned invalid page count: ${countResponse.body.slice(0, 100)}`);
+    console.warn(`[worker] ATS discovery ${jobId}: Internet Archive has ${pageCount} page(s) for ${domain}`);
+    await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: 0, archivePages: pageCount });
+    for (let page = 0; page < pageCount; page += 1) {
+      const endpoint = `https://web.archive.org/cdx/search/cdx?${query}&page=${page}`;
+      const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
+      let pending: Candidate[] = [];
+      let header = true;
+      let heartbeatCount = 0;
+      const heartbeat = setInterval(() => {
+        heartbeatCount += 1;
+        console.warn(`[worker] ATS discovery ${jobId}: archive page ${page + 1}/${pageCount} heartbeat ${domain}; ${rowsSeen} rows; DB pool total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount}`);
+        void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount })
+          .catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
+      }, 15_000);
+      const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
+      try {
+        console.warn(`[worker] ATS discovery ${jobId}: requesting Internet Archive page ${page + 1}/${pageCount} (${domain})`);
+        await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
+          rowsSeen += 1;
+          if (header) { header = false; return; }
+          const value = row[0];
+          if (typeof value === 'string') {
+            const before = seen.size;
+            addUrl(seen, provider, value, 'internet_archive_cdx', { domain, mode, page });
+            if (seen.size > before) pending.push(seen.get(`${provider}:${extractAtsBoardFromUrl(value)?.identifier.toLowerCase()}`)!);
+          }
+          if (pending.length >= 25) await flush();
+          if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount, archiveLastUrl: typeof value === 'string' ? value : undefined });
+        }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain}; page ${page + 1}/${pageCount})`));
+      } finally { clearInterval(heartbeat); }
+      await flush();
+      await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount });
+      console.warn(`[worker] ATS discovery ${jobId}: completed Internet Archive page ${page + 1}/${pageCount} (${domain}; ${rowsSeen} rows total)`);
+    }
   }
   if (mode === 'recent') {
     for (const domain of domains[provider]) {
