@@ -118,8 +118,10 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
         const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
         const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000);
         console.warn(`[worker] ATS archive HTTP ${response.status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
-        await response.body?.cancel();
+        // Do not let a slow or stuck error-body cancellation block discovery's retry.
+        void response.body?.cancel().catch((error) => console.warn(`[worker] ATS archive error-body cancellation failed: ${error instanceof Error ? error.message : String(error)}`));
         await new Promise((resolve) => setTimeout(resolve, delayMs));
+        console.warn(`[worker] ATS archive retry delay elapsed; continuing to attempt ${attempt + 2}/${retries}`);
         continue;
       }
       if (!response.ok || !response.body) throw new Error(`Archive returned HTTP ${response.status}`);
