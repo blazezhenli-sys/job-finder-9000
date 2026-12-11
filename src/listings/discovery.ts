@@ -106,7 +106,7 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
   throw new Error(`Request failed: ${url}`);
 }
 
-async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 2, timeoutMs = 90_000) {
+async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 4, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries} starting`);
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: waiting for rate-limit slot`);
@@ -134,7 +134,7 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
             if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${response.status}`);
             const retryAfterHeader = response.headers.get('retry-after');
             const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
-            const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000);
+            const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 5_000 * 2 ** attempt);
             console.warn(`[worker] ATS archive HTTP ${response.status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
             // Do not let a slow or stuck error-body cancellation block discovery's retry.
             void response.body?.cancel().catch((error) => console.warn(`[worker] ATS archive error-body cancellation failed: ${error instanceof Error ? error.message : String(error)}`));
@@ -164,7 +164,7 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
       clearTimeout(timeoutHandle);
       clearInterval(heartbeatHandle);
       if (attempt + 1 >= retries) throw error;
-      const delayMs = 2 ** attempt * 1000;
+      const delayMs = Math.min(30_000, 5_000 * 2 ** attempt);
       console.warn(`[worker] ATS archive request attempt ${attempt + 1}/${retries} failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delayMs}ms`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
