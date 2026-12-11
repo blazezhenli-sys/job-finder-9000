@@ -108,29 +108,16 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
 }
 
 async function readErrorPreview(response: import('node:http').IncomingMessage, limit = 512) {
-  return new Promise<string>((resolve) => {
-    let body = '';
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      response.off('data', onData);
-      response.off('end', finish);
-      response.off('error', finish);
-      response.off('close', finish);
-      response.resume();
-      resolve(body);
-    };
-    const onData = (chunk: string | Buffer) => {
-      body += String(chunk).slice(0, Math.max(0, limit - body.length));
-      if (body.length >= limit) finish();
-    };
-    response.setEncoding('utf8');
-    response.on('data', onData);
-    response.once('end', finish);
-    response.once('error', finish);
-    response.once('close', finish);
-  });
+  let body = '';
+  response.setEncoding('utf8');
+  try {
+    for await (const chunk of response) {
+      if (body.length < limit) body += String(chunk).slice(0, limit - body.length);
+    }
+  } catch (error) {
+    if (!body) body = `[error reading response body: ${error instanceof Error ? error.message : String(error)}]`;
+  }
+  return body;
 }
 
 async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 4, timeoutMs = 90_000) {
@@ -154,7 +141,7 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
         rejectTimeout(error);
       }, timeoutMs);
       heartbeatHandle = setInterval(() => console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries}: request still in flight after ${Math.round((Date.now() - attemptStartedAt) / 1000)}s`), 5_000);
-      const shouldRetry = await Promise.race([
+      const retryDelayMs = await Promise.race([
         (async () => {
           const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
             request = httpsRequest(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' } }, resolve);
@@ -180,9 +167,7 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
             const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
             const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 5_000 * 2 ** attempt);
             console.warn(`[worker] ATS archive HTTP ${status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
-            await new Promise((resolve) => setTimeout(resolve, delayMs));
-            console.warn(`[worker] ATS archive retry delay elapsed; continuing to attempt ${attempt + 2}/${retries}`);
-            return true;
+            return delayMs;
           }
           if (status < 200 || status >= 300) throw new Error(`Archive returned HTTP ${status}`);
           const decoder = new TextDecoder();
@@ -192,13 +177,17 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
           }
           const remainder = decoder.decode();
           if (remainder) await onChunk(remainder);
-          return false;
+          return null;
         })(),
         timeoutPromise
       ]);
       clearTimeout(timeoutHandle);
       clearInterval(heartbeatHandle);
-      if (shouldRetry) continue;
+      if (retryDelayMs !== null) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        console.warn(`[worker] ATS archive retry delay elapsed; continuing to attempt ${attempt + 2}/${retries}`);
+        continue;
+      }
       return;
     } catch (error) {
       clearTimeout(timeoutHandle);
