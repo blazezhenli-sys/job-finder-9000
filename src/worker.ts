@@ -35,11 +35,9 @@ export async function startWorkers() {
     await migrate();
     await startDeferredMigrations();
   }
-  if (config.atsDiscoveryOnly) {
-    if (!config.enableListingDiscovery) throw new Error('ATS_DISCOVERY_ONLY=true requires ENABLE_LISTING_DISCOVERY=true');
-    console.warn('[worker] ATS discovery-only mode enabled; other pollers and backfills are disabled');
+  if (config.enableListings && config.enableListingDiscovery) {
+    console.warn(`[worker] ATS discovery enabled; queue poll every ${Math.min(config.listingDiscoveryIntervalMs, 15_000)}ms`);
     discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
-    return;
   }
   await loadTechnologyTaxonomy();
   if (config.enablePosts) {
@@ -59,10 +57,7 @@ export async function startWorkers() {
   if (config.enableCompanySocialActivity) companySocialTimer = startCompanySocialPolling(config.companySocialPollIntervalMs);
   if (config.enableCompanySocialActivity) companySocialRsshubTimer = startCompanySocialRsshubPolling(config.companySocialRsshubSchedulerIntervalMs);
   if (config.enableCompanySocialActivity) void scoreUnanalyzedCompanySocialPosts().catch((error) => console.error('company social analysis backfill failed', error));
-  if (config.enableListings && config.enableListingDiscovery) {
-    console.warn(`[worker] ATS discovery enabled; queue poll every ${Math.min(config.listingDiscoveryIntervalMs, 15_000)}ms`);
-    discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
-  } else {
+  if (!config.enableListings || !config.enableListingDiscovery) {
     console.warn(`[worker] ATS discovery disabled (ENABLE_LISTINGS=${config.enableListings}, ENABLE_LISTING_DISCOVERY=${config.enableListingDiscovery})`);
   }
   if (config.enableListings) void backfillListingMetadata().catch((error) => console.error('company metadata backfill failed', error));

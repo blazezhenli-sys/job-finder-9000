@@ -36,22 +36,6 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-  ats-worker:
-    profiles: ["ats-discovery"]
-    build: .
-    restart: unless-stopped
-    env_file: .env
-    command: ["node", "dist/worker-entry.js"]
-    environment:
-      ATS_DISCOVERY_ONLY: "true"
-      ENABLE_LISTING_DISCOVERY: "true"
-      DB_POOL_MAX: "${ATS_WORKER_DB_POOL_MAX:-2}"
-      RUN_MIGRATIONS: "false"
-    depends_on:
-      db:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
   rsshub:
     image: diygod/rsshub:chromium-bundled
     restart: unless-stopped

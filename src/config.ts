@@ -71,7 +71,6 @@ export const config = {
   companySocialStaleTaskMs: Math.max(60_000, num(process.env.COMPANY_SOCIAL_STALE_TASK_MS, 900_000)),
   enableCompanySocialX: bool(process.env.ENABLE_COMPANY_SOCIAL_X, true),
   enableListingDiscovery: bool(process.env.ENABLE_LISTING_DISCOVERY, true),
-  atsDiscoveryOnly: bool(process.env.ATS_DISCOVERY_ONLY, false),
   listingDiscoveryIntervalMs: num(process.env.LISTING_DISCOVERY_INTERVAL_MS, 86_400_000),
   listingDiscoveryValidationConcurrency: Math.max(1, Math.floor(num(process.env.LISTING_DISCOVERY_VALIDATION_CONCURRENCY, 4))),
   remotiveBoardPollIntervalSeconds: num(process.env.REMOTIVE_POLL_INTERVAL_SECONDS, 21_600),
