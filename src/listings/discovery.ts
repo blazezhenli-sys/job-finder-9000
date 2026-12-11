@@ -98,11 +98,12 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
   throw new Error(`Request failed: ${url}`);
 }
 
-async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, retries = 2, timeoutMs = 90_000) {
+async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 2, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
     await waitForRequestSlot();
     try {
       const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' }, signal: AbortSignal.timeout(timeoutMs) });
+      onResponse?.(response.status);
       if (response.status === 429 || response.status === 403 || response.status >= 500) {
         if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${response.status}`);
         const retryAfter = Number(response.headers.get('retry-after'));
@@ -200,13 +201,16 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     let heartbeatCount = 0;
     const heartbeat = setInterval(() => {
       heartbeatCount += 1;
-      if (heartbeatCount % 4 === 0) console.warn(`[worker] ATS discovery ${jobId}: waiting on Internet Archive ${domain}; ${rowsSeen} rows received`);
-      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size }).catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
+      console.warn(`[worker] ATS discovery ${jobId}: archive heartbeat ${domain}; ${rowsSeen} rows; DB pool total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount}`);
+      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size })
+        .then(() => console.warn(`[worker] ATS discovery ${jobId}: progress write succeeded (${domain})`))
+        .catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
     }, 15_000);
     const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
     try {
       console.warn(`[worker] ATS discovery ${jobId}: requesting Internet Archive ${domain}`);
       await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
+      console.warn(`[worker] ATS discovery ${jobId}: progress initialized; sending archive request (${domain})`);
       await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
       rowsSeen += 1;
       if (header) { header = false; return; }
@@ -218,7 +222,8 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
       }
       if (pending.length >= 25) await flush();
       if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archiveLastUrl: typeof value === 'string' ? value : undefined });
-      }));
+      }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain})`));
+      console.warn(`[worker] ATS discovery ${jobId}: archive stream ended (${domain}; ${rowsSeen} rows)`);
     } finally { clearInterval(heartbeat); }
     await flush();
     await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
