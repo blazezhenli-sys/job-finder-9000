@@ -313,7 +313,7 @@ export async function createDiscoveryJob(mode: DiscoveryMode = 'recent', selecte
 
 async function runDiscoveryJob(jobId: string) {
   const jobResult = await pool.query('SELECT * FROM listing_discovery_jobs WHERE id=$1', [jobId]); const job = jobResult.rows[0]; if (!job) return;
-  console.info(`ATS discovery ${jobId} started (${job.mode}; ${(job.providers as string[]).join(', ')})`);
+  console.warn(`[worker] ATS discovery ${jobId} started (${job.mode}; ${(job.providers as string[]).join(', ')})`);
   await updateJob(jobId, { status: 'running', started_at: job.started_at ?? new Date() });
   const selected = (job.providers as string[]).filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
   const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number };
@@ -350,7 +350,7 @@ async function runDiscoveryJob(jobId: string) {
       if (!streamed) for (const candidate of candidates) await upsertCandidate(candidate, jobId);
       cursor.collected = [...(cursor.collected ?? []), provider]; delete cursor.currentProvider; await updateJob(jobId, { cursor: JSON.stringify(cursor), request_count: Number(job.request_count) + candidates.length });
       await refreshJobCounts(jobId);
-      console.info(`ATS discovery ${jobId}: collected ${provider} (${candidates.length} candidate boards)`);
+      console.warn(`[worker] ATS discovery ${jobId}: collected ${provider} (${candidates.length} candidate boards)`);
     }
     await pool.query(`UPDATE listing_discovery_candidates SET discovery_job_id=$1 WHERE discovery_job_id IS NULL AND status='candidate'`, [jobId]);
     const candidates = await pool.query(`SELECT id, provider, board_identifier, board_url, employer_name, discovery_source, validation_attempts FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate' AND next_validation_at <= now() ORDER BY created_at LIMIT 200`, [jobId]);
@@ -374,7 +374,7 @@ async function runDiscoveryJob(jobId: string) {
     });
     await progressWrite;
     await refreshJobCounts(jobId);
-    console.info(`ATS discovery ${jobId}: validation batch complete (${completed} processed, ${errors} errors)`);
+    console.warn(`[worker] ATS discovery ${jobId}: validation batch complete (${completed} processed, ${errors} errors)`);
     const remaining = await pool.query(`SELECT count(*)::int AS count FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate'`, [jobId]);
     if (remaining.rows[0].count === 0 && !collectionError && selected.every((value) => cursor.collected?.includes(value))) { cursor.phase = 'completed'; await updateJob(jobId, { status: 'completed', finished_at: new Date(), error_count: errors, last_error: null, cursor: JSON.stringify(cursor) }); }
     else { cursor.phase = collectionError ? 'waiting_retry' : 'waiting_validation'; await updateJob(jobId, { status: 'queued', error_count: errors, last_error: collectionError ?? null, cursor: JSON.stringify(cursor) }); scheduleDiscoveryRetry(); }

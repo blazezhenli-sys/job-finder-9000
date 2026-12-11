@@ -53,7 +53,12 @@ export async function startWorkers() {
   if (config.enableCompanySocialActivity) companySocialTimer = startCompanySocialPolling(config.companySocialPollIntervalMs);
   if (config.enableCompanySocialActivity) companySocialRsshubTimer = startCompanySocialRsshubPolling(config.companySocialRsshubSchedulerIntervalMs);
   if (config.enableCompanySocialActivity) void scoreUnanalyzedCompanySocialPosts().catch((error) => console.error('company social analysis backfill failed', error));
-  if (config.enableListings && config.enableListingDiscovery) discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
+  if (config.enableListings && config.enableListingDiscovery) {
+    console.warn(`[worker] ATS discovery enabled; queue poll every ${Math.min(config.listingDiscoveryIntervalMs, 15_000)}ms`);
+    discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
+  } else {
+    console.warn(`[worker] ATS discovery disabled (ENABLE_LISTINGS=${config.enableListings}, ENABLE_LISTING_DISCOVERY=${config.enableListingDiscovery})`);
+  }
   if (config.enableListings) void backfillListingMetadata().catch((error) => console.error('company metadata backfill failed', error));
   if (config.enableListings) void backfillListingCompensation().catch((error) => console.error('salary backfill failed', error));
   if (config.enableListings) locationSignalsReady = backfillListingLocationSignals().catch((error) => console.error('listing location backfill failed', error));
