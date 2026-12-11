@@ -208,42 +208,33 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
   const from = mode === 'recent' ? `&from=${fromDate.toISOString().slice(0, 10).replaceAll('-', '')}` : '';
   let rowsSeen = 0;
   for (const domain of domains[provider]) {
-    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=1`;
-    const countStartedAt = Date.now();
-    console.warn(`[worker] ATS discovery ${jobId}: BEGIN archive page-count request (${domain})`);
-    let countResponse: Awaited<ReturnType<typeof request>>;
-    try {
-      countResponse = await request(`https://web.archive.org/cdx/search/cdx?${query}&showNumPages=true`);
-      console.warn(`[worker] ATS discovery ${jobId}: END archive page-count request (${domain}); HTTP ${countResponse.status}; ${Date.now() - countStartedAt}ms`);
-    } catch (error) {
-      console.error(`[worker] ATS discovery ${jobId}: FAIL archive page-count request (${domain}); ${Date.now() - countStartedAt}ms`, error);
-      throw error;
-    }
-    if (countResponse.status < 200 || countResponse.status >= 300) throw new Error(`Archive page count returned HTTP ${countResponse.status}`);
-    const pageCount = Number(countResponse.body.trim());
-    if (!Number.isInteger(pageCount) || pageCount < 0) throw new Error(`Archive returned invalid page count: ${countResponse.body.slice(0, 100)}`);
-    console.warn(`[worker] ATS discovery ${jobId}: Internet Archive has ${pageCount} page(s) for ${domain}`);
-    await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: 0, archivePages: pageCount });
-    for (let page = 0; page < pageCount; page += 1) {
+    const pageSize = 1000;
+    const maxPages = 10_000;
+    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=${pageSize}`;
+    let page = 0;
+    let pageRows = pageSize;
+    while (pageRows >= pageSize && page < maxPages) {
       const endpoint = `https://web.archive.org/cdx/search/cdx?${query}&page=${page}`;
       const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
       let pending: Candidate[] = [];
       let header = true;
+      pageRows = 0;
       let heartbeatCount = 0;
       const heartbeat = setInterval(() => {
         heartbeatCount += 1;
-        console.warn(`[worker] ATS discovery ${jobId}: archive page ${page + 1}/${pageCount} heartbeat ${domain}; ${rowsSeen} rows; DB pool total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount}`);
-        void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount })
+        console.warn(`[worker] ATS discovery ${jobId}: archive page ${page + 1} heartbeat ${domain}; ${rowsSeen} rows; DB pool total=${pool.totalCount} idle=${pool.idleCount} waiting=${pool.waitingCount}`);
+        void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1 })
           .catch((error) => console.error(`[worker] ATS discovery ${jobId} progress heartbeat failed`, error));
       }, 15_000);
       const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
       const pageStartedAt = Date.now();
       let pageSucceeded = false;
       try {
-        console.warn(`[worker] ATS discovery ${jobId}: BEGIN archive page ${page + 1}/${pageCount} (${domain})`);
+        console.warn(`[worker] ATS discovery ${jobId}: BEGIN archive page ${page + 1} (${domain})`);
         await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
           rowsSeen += 1;
           if (header) { header = false; return; }
+          pageRows += 1;
           const value = row[0];
           if (typeof value === 'string') {
             const before = seen.size;
@@ -251,16 +242,18 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
             if (seen.size > before) pending.push(seen.get(`${provider}:${extractAtsBoardFromUrl(value)?.identifier.toLowerCase()}`)!);
           }
           if (pending.length >= 25) await flush();
-          if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount, archiveLastUrl: typeof value === 'string' ? value : undefined });
-        }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain}; page ${page + 1}/${pageCount})`));
+          if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archiveLastUrl: typeof value === 'string' ? value : undefined });
+        }), async (status) => console.warn(`[worker] ATS discovery ${jobId}: archive HTTP ${status} (${domain}; page ${page + 1})`));
         pageSucceeded = true;
       } finally {
         clearInterval(heartbeat);
-        console.warn(`[worker] ATS discovery ${jobId}: ${pageSucceeded ? 'END' : 'FAIL'} archive page ${page + 1}/${pageCount} (${domain}); ${Date.now() - pageStartedAt}ms; ${rowsSeen} rows total`);
+        console.warn(`[worker] ATS discovery ${jobId}: ${pageSucceeded ? 'END' : 'FAIL'} archive page ${page + 1} (${domain}); ${Date.now() - pageStartedAt}ms; ${pageRows} page rows; ${rowsSeen} rows total`);
       }
       await flush();
-      await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1, archivePages: pageCount });
+      await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archivePage: page + 1 });
+      page += 1;
     }
+    if (page === maxPages && pageRows >= pageSize) throw new Error(`Internet Archive pagination exceeded ${maxPages} pages for ${domain}`);
   }
   if (mode === 'recent') {
     for (const domain of domains[provider]) {
