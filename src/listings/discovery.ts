@@ -98,7 +98,7 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
   throw new Error(`Request failed: ${url}`);
 }
 
-async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, retries = 2, timeoutMs = 300_000) {
+async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, retries = 2, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
     await waitForRequestSlot();
     try {
@@ -199,7 +199,10 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     let header = true;
     await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
     const flush = async () => { for (const candidate of pending) await upsertCandidate(candidate, jobId); pending = []; };
-    await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
+    const heartbeat = setInterval(() => {
+      void onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size }).catch((error) => console.error('ATS discovery progress heartbeat failed', error));
+    }, 15_000);
+    try { await streamRequest(endpoint, async (chunk) => consumeJsonArrayRows(chunk, state, async (row) => {
       rowsSeen += 1;
       if (header) { header = false; return; }
       const value = row[0];
@@ -210,7 +213,7 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
       }
       if (pending.length >= 25) await flush();
       if (rowsSeen % 100 === 0) await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size, archiveLastUrl: typeof value === 'string' ? value : undefined });
-    }));
+    })); } finally { clearInterval(heartbeat); }
     await flush();
     await onProgress({ archiveDomain: domain, archiveRowsSeen: rowsSeen, archiveCandidatesFound: seen.size });
   }
