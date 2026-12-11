@@ -39,6 +39,15 @@ describe('company social enrichment', () => {
     ]);
   });
 
+  it('prunes LinkedIn personal profiles and unsupported company routes', () => {
+    const links = extractSocialLinks(`<a href="https://linkedin.com/in/christopher-rozell">LinkedIn</a>
+      <a href="https://linkedin.com/showcase/example">Showcase</a>
+      <a href="https://linkedin.com/company/example">Company</a>`, 'https://example.com');
+    expect(links).toEqual([
+      { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/example', sourceUrl: 'https://example.com' }
+    ]);
+  });
+
   it('accepts rel=me profiles and ignores non-social links', () => {
     const links = extractSocialLinks('<link rel="me" href="https://bsky.app/profile/example.com"><a href="https://example.com/contact">Contact</a>', 'https://example.com');
     expect(links).toEqual([{ platform: 'bluesky', profileUrl: 'https://bsky.app/profile/example.com', sourceUrl: 'https://example.com' }]);

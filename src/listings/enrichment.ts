@@ -101,7 +101,9 @@ function canonicalSocialPath(parsed: URL, platform: SocialPlatform): string {
   const first = segments[0]?.toLowerCase() ?? '';
   if (!segments.length) return '';
   if (platform === 'linkedin') {
-    if (['company', 'showcase', 'in'].includes(first) && segments[1]) return `/${first}/${segments[1]}`;
+    // Only keep company pages that the social poller supports. Personal
+    // profiles (/in/) and showcase pages are not company feeds.
+    if (first === 'company' && segments[1]) return `/company/${segments[1]}`;
     return '';
   }
   if (platform === 'x') {

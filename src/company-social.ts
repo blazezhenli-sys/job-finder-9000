@@ -397,6 +397,10 @@ async function processTask(task: { taskId: string; link: SocialLink }) {
     const retryAfterMs = error instanceof RsshubRateLimitError ? error.retryAfterMs : undefined;
     if (retryAfterMs && isRsshubPlatform(task.link.platform)) rsshubCooldownUntil[task.link.platform] = Date.now() + retryAfterMs;
     await finishTask(task.taskId, task.link, { status: 'failed', postsSeen: 0, newPosts: 0, retryAfterMs, error: message });
+    if (task.link.platform === 'linkedin' && message.startsWith('Unsupported LinkedIn company profile URL:')) {
+      // Stop repeatedly scheduling legacy or manually inserted personal URLs.
+      await pool.query(`UPDATE company_social_links SET is_active=false, social_poll_next_at=NULL, updated_at=now() WHERE id=$1`, [task.link.id]);
+    }
   }
 }
 
