@@ -158,6 +158,13 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
         (async () => {
           const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
             request = httpsRequest(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json' } }, resolve);
+            request.on('socket', (socket) => {
+              console.warn(`[worker] ATS archive attempt ${attempt + 1}/${retries}: socket assigned (${socket.remoteAddress ?? 'connecting'})`);
+              socket.once('lookup', (error, address, family) => console.warn(`[worker] ATS archive attempt ${attempt + 1}/${retries}: DNS ${error ? `failed (${error.message})` : `resolved ${address} IPv${family}`}`));
+              socket.once('connect', () => console.warn(`[worker] ATS archive attempt ${attempt + 1}/${retries}: TCP connected to ${socket.remoteAddress}:${socket.remotePort}`));
+              (socket as import('node:tls').TLSSocket).once('secureConnect', () => console.warn(`[worker] ATS archive attempt ${attempt + 1}/${retries}: TLS connected; authorized=${(socket as import('node:tls').TLSSocket).authorized}`));
+            });
+            request.once('finish', () => console.warn(`[worker] ATS archive attempt ${attempt + 1}/${retries}: request sent; awaiting response headers`));
             request.once('error', reject);
             request.end();
           });
