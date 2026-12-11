@@ -107,6 +107,34 @@ async function request(url: string, init: RequestInit = {}, retries = 3, timeout
   throw new Error(`Request failed: ${url}`);
 }
 
+async function readErrorPreview(response: import('node:http').IncomingMessage, limit = 512) {
+  return new Promise<string>((resolve) => {
+    let body = '';
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      response.off('data', onData);
+      response.off('end', finish);
+      response.off('error', finish);
+      response.off('close', finish);
+      resolve(body);
+    };
+    const onData = (chunk: string | Buffer) => {
+      body += String(chunk).slice(0, Math.max(0, limit - body.length));
+      if (body.length >= limit) {
+        response.destroy();
+        finish();
+      }
+    };
+    response.setEncoding('utf8');
+    response.on('data', onData);
+    response.once('end', finish);
+    response.once('error', finish);
+    response.once('close', finish);
+  });
+}
+
 async function streamRequest(url: string, onChunk: (chunk: string) => Promise<void>, onResponse?: (status: number) => void, retries = 4, timeoutMs = 90_000) {
   for (let attempt = 0; attempt < retries; attempt += 1) {
     console.warn(`[worker] ATS archive stream attempt ${attempt + 1}/${retries} starting`);
@@ -138,12 +166,15 @@ async function streamRequest(url: string, onChunk: (chunk: string) => Promise<vo
           const status = response.statusCode ?? 0;
           onResponse?.(status);
           if (status === 429 || status === 403 || status >= 500) {
+            const backendHeaders = ['x-app-server', 'x-be', 'x-ts', 'retry-after']
+              .map((name) => `${name}=${response.headers[name] ?? '-'}`).join(' ');
+            const preview = await readErrorPreview(response);
+            console.warn(`[worker] ATS archive error response HTTP ${status}; ${backendHeaders}; body=${JSON.stringify(preview)}`);
             if (attempt + 1 >= retries) throw new Error(`Archive returned HTTP ${status}`);
             const retryAfterHeader = response.headers['retry-after'];
             const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
             const delayMs = Math.min(30_000, Number.isFinite(retryAfter) ? retryAfter * 1000 : 5_000 * 2 ** attempt);
             console.warn(`[worker] ATS archive HTTP ${status}; retry ${attempt + 2}/${retries} in ${delayMs}ms`);
-            response.destroy();
             await new Promise((resolve) => setTimeout(resolve, delayMs));
             console.warn(`[worker] ATS archive retry delay elapsed; continuing to attempt ${attempt + 2}/${retries}`);
             return true;
