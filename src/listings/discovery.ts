@@ -118,14 +118,12 @@ async function readErrorPreview(response: import('node:http').IncomingMessage, l
       response.off('end', finish);
       response.off('error', finish);
       response.off('close', finish);
+      response.resume();
       resolve(body);
     };
     const onData = (chunk: string | Buffer) => {
       body += String(chunk).slice(0, Math.max(0, limit - body.length));
-      if (body.length >= limit) {
-        response.destroy();
-        finish();
-      }
+      if (body.length >= limit) finish();
     };
     response.setEncoding('utf8');
     response.on('data', onData);
