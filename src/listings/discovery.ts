@@ -50,9 +50,12 @@ export function extractAtsBoardFromUrl(value: string): Candidate | null {
     }
     const jobParts = url.pathname.split('/').filter(Boolean);
     const localeIndex = jobParts.findIndex((part) => /^en[-_]\w+$/i.test(part));
-    if (localeIndex >= 0 && jobParts[localeIndex + 1] && jobParts.length > localeIndex + 2) {
-      const identifier = `${host}|${jobParts[localeIndex + 1]}|External`;
-      return { provider: 'workday', identifier, boardUrl: value, sourceUrl: value, source: 'url' };
+    const tenant = host.slice(0, -'.myworkdayjobs.com'.length).split('.')[0];
+    const site = localeIndex >= 0 ? jobParts[localeIndex + 1] : undefined;
+    if (tenant && site) {
+      const identifier = `${host}|${tenant}|${site}`;
+      const boardUrl = `${url.origin}/${jobParts[localeIndex]}/${site}`;
+      return { provider: 'workday', identifier, boardUrl, sourceUrl: value, source: 'url' };
     }
   }
   if (host.endsWith('.bamboohr.com')) return { provider: 'bamboohr', identifier: host.split('.')[0], boardUrl: `https://${host}/careers`, sourceUrl: value, source: 'url' };

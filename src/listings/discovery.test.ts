@@ -7,7 +7,7 @@ describe('ATS board discovery URL parsing', () => {
     expect(extractAtsBoardFromUrl('https://jobs.ashbyhq.com/linear/abc-def')).toMatchObject({ provider: 'ashby', identifier: 'linear' });
     expect(extractAtsBoardFromUrl('https://jobs.lever.co/palantir/123')).toMatchObject({ provider: 'lever', identifier: 'palantir' });
     expect(extractAtsBoardFromUrl('https://jobs.ashbyhq.com/root.123')).toBeNull();
-    expect(extractAtsBoardFromUrl('https://acme.wd5.myworkdayjobs.com/en-US/Acme/job/123')).toMatchObject({ provider: 'workday', identifier: 'acme.wd5.myworkdayjobs.com|Acme|External' });
+    expect(extractAtsBoardFromUrl('https://acme.wd5.myworkdayjobs.com/en-US/Acme/job/123')).toMatchObject({ provider: 'workday', identifier: 'acme.wd5.myworkdayjobs.com|acme|Acme' });
     expect(extractAtsBoardFromUrl('https://acme.bamboohr.com/careers/42')).toMatchObject({ provider: 'bamboohr', identifier: 'acme' });
     expect(extractAtsBoardFromUrl('https://acme.applytojob.com/apply/role')).toMatchObject({ provider: 'jazzhr', identifier: 'acme.applytojob.com' });
     expect(extractAtsBoardFromUrl('https://apply.workable.com/acme/j/ABC')).toMatchObject({ provider: 'workable', identifier: 'acme' });
