@@ -211,10 +211,9 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
   let rowsSeen = 0;
   for (const domain of domains[provider]) {
     const maxPages = 10_000;
-    // Let the CDX server use its configured page size. Its pageSize parameter
-    // counts zipnum blocks (not result rows) and only permits lowering that
-    // server-side default; requesting 1000 can make the query invalid.
-    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}`;
+    // CDX pageSize counts zipnum blocks, not result rows. The default-sized
+    // domain query returns 503 for this provider, while pageSize=1 succeeds.
+    const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=1`;
     let page = 0;
     let pageRows = 1;
     while (pageRows > 0 && page < maxPages) {
