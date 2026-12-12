@@ -703,7 +703,7 @@ async function runDiscoveryCycle(intervalMs: number) {
     if (!job) {
       if (!(await shouldRunDiscoveryOnStartup(intervalMs))) return;
       const completed = await pool.query(`SELECT 1 FROM listing_discovery_jobs WHERE status='completed' LIMIT 1`);
-      job = await createDiscoveryJob(completed.rows.length ? 'recent' : 'full');
+      job = await createDiscoveryJob(completed.rows.length ? 'recent' : 'full', providers, await scheduledArchiveSource());
     }
     const cursor = (job.cursor ?? {}) as { phase?: string; retryAt?: string };
     if (cursor.phase === 'waiting_retry' && cursor.retryAt) {
@@ -735,12 +735,17 @@ async function runDiscoveryCycle(intervalMs: number) {
 async function shouldRunDiscoveryOnStartup(intervalMs: number) {
   const active = await pool.query(`SELECT 1 FROM listing_discovery_jobs WHERE status IN ('queued','running') LIMIT 1`);
   if (active.rows[0]) return true;
-  const pendingFailed = await pool.query(`SELECT 1 FROM listing_discovery_jobs j JOIN listing_discovery_candidates c ON c.discovery_job_id=j.id WHERE j.status='failed' AND c.status='candidate' LIMIT 1`);
-  if (pendingFailed.rows[0]) return true;
   const latest = await pool.query(`SELECT finished_at, updated_at FROM listing_discovery_jobs ORDER BY updated_at DESC LIMIT 1`);
   if (!latest.rows[0]) return true;
   const lastActivity = latest.rows[0].finished_at ?? latest.rows[0].updated_at;
   return Date.now() - new Date(lastActivity).getTime() >= intervalMs;
+}
+
+async function scheduledArchiveSource(): Promise<DiscoveryArchiveSource> {
+  const result = await pool.query(`SELECT cursor->>'archiveSource' AS archive_source FROM listing_discovery_jobs
+    WHERE cursor->>'archiveSource' IN ('internet_archive_then_common_crawl','common_crawl_only')
+    ORDER BY updated_at DESC LIMIT 1`);
+  return result.rows[0]?.archive_source === 'common_crawl_only' ? 'common_crawl_only' : 'internet_archive_then_common_crawl';
 }
 
 export async function startListingDiscovery(intervalMs: number) {
