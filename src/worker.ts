@@ -36,7 +36,7 @@ export async function startWorkers() {
     await startDeferredMigrations();
   }
   if (config.enableListings && config.enableListingDiscovery) {
-    console.warn('[worker] ATS discovery enabled; manual jobs only; queue poll every 15000ms');
+    console.warn('[worker] ATS board validation enabled; uploaded-board jobs only; queue poll every 15000ms');
     discoveryTimer = await startListingDiscovery();
   }
   await loadTechnologyTaxonomy();

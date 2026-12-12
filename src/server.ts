@@ -6,7 +6,7 @@ import { config } from './config.js';
 import { getPreferences, getRules, migrate, pool, setPreferences, startDeferredMigrations, withTransaction } from './db.js';
 import { sendTestEmail } from './notifications.js';
 import { events, processPost } from './pipeline-service.js';
-import { cancelDiscoveryJob, createDiscoveryJob, getDiscoveryJobs } from './listings/discovery.js';
+import { cancelDiscoveryJob, createUploadedDiscoveryJob, getDiscoveryJobs, parseBoardUpload } from './listings/discovery.js';
 import { calculateProspectScore, engineeringSpecialtyLabels } from './listings/company.js';
 import { getMarketCurrent, getMarketSummary, marketWhere, type MarketQuery } from './listings/market.js';
 import { jobCategoryLabels, LISTING_CLASSIFICATION_VERSION, loadTechnologyTaxonomy } from './listings/classification.js';
@@ -18,7 +18,7 @@ import { normalizeRedlistenWebhook, verifyRedlistenSignature } from './redlisten
 import { installRealtimeWebSocket } from './realtime.js';
 import { hasPrivateApiKey } from './auth.js';
 
-const app = Fastify({ logger: true });
+const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
 const publicDir = path.join(process.cwd(), 'public');
 
 type RawBodyRequest = FastifyRequest & { rawBody?: Buffer };
@@ -607,12 +607,17 @@ app.get('/api/listing-discovery/candidates', async (request) => {
   return { candidates: (await pool.query(`SELECT * FROM listing_discovery_candidates ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT $${values.length}`, values)).rows };
 });
 
-app.post('/api/listing-discovery/jobs', async (request, reply) => {
-  const body = request.body as { mode?: string; providers?: string[]; archiveSource?: string };
-  if (body.mode && !['full', 'recent'].includes(body.mode)) return reply.code(400).send({ error: 'mode must be full or recent' });
-  if (body.archiveSource && !['internet_archive_then_common_crawl', 'common_crawl_only'].includes(body.archiveSource)) return reply.code(400).send({ error: 'archiveSource must be internet_archive_then_common_crawl or common_crawl_only' });
-  const mode = body.mode === 'full' ? 'full' : 'recent';
-  return reply.code(202).send(await createDiscoveryJob(mode, body.providers ?? ['greenhouse', 'ashby', 'lever'], body.archiveSource as 'internet_archive_then_common_crawl' | 'common_crawl_only' | undefined));
+app.post('/api/listing-discovery/upload', async (request, reply) => {
+  const body = request.body as { filename?: string; contents?: string };
+  if (typeof body.contents !== 'string') return reply.code(400).send({ error: 'Upload must include file contents.' });
+  if (Buffer.byteLength(body.contents, 'utf8') > 15 * 1024 * 1024) return reply.code(413).send({ error: 'File is too large (maximum 15 MB).' });
+  try {
+    const candidates = parseBoardUpload(body.contents, String(body.filename ?? ''));
+    const job = await createUploadedDiscoveryJob(candidates, String(body.filename ?? 'uploaded-boards'));
+    return reply.code(202).send({ job, boards_uploaded: candidates.length });
+  } catch (error) {
+    return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+  }
 });
 
 app.patch('/api/opportunities/:id', async (request, reply) => {
