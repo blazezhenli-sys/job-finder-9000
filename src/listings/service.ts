@@ -190,7 +190,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       md5(description) AS description_hash
     FROM job_listings WHERE board_id=$1`, [board.id]);
   const existingIds = new Set(existing.rows.map((row) => row.provider_job_id as string));
-  const emailEmployerCandidates: EmailEmployerCandidate[] = board.provider === 'remotive' || board.provider === 'adzuna'
+  const emailEmployerCandidates: EmailEmployerCandidate[] = config.enableEmailExtraction && (board.provider === 'remotive' || board.provider === 'adzuna')
     ? (await pool.query('SELECT id, name, website, verified_domain, identity_domain FROM employers WHERE id <> $1', [board.employerId])).rows
     : [];
   const baseline = !board.initializedAt;
@@ -208,8 +208,8 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       const technologies = classification.technologies;
       if (engineeringSpecialties.length) engineeringCount += 1;
       const compensation = normalizeCompensation(listing.compensation);
-      const listingEmails = extractEmails(`${listing.descriptionHtml ?? ''}\n${listing.description}`, listing.originalUrl || listing.applicationUrl || board.boardUrl, 'job_listing');
-      const listingEmailEmployer = resolveListingEmailEmployer(board, listing, emailEmployerCandidates);
+      const listingEmails = config.enableEmailExtraction ? extractEmails(`${listing.descriptionHtml ?? ''}\n${listing.description}`, listing.originalUrl || listing.applicationUrl || board.boardUrl, 'job_listing') : [];
+      const listingEmailEmployer = config.enableEmailExtraction ? resolveListingEmailEmployer(board, listing, emailEmployerCandidates) : null;
       const isNew = !existingIds.has(listing.providerJobId);
       const previous = existing.rows.find((row) => row.provider_job_id === listing.providerJobId);
       if (isNew) newCount += 1;
@@ -263,7 +263,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       }
       if (!listingId) throw new Error(`Listing upsert returned no id for ${listing.providerJobId}`);
       if (result.rows[0]) changedListingIds.add(listingId);
-      await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
+      if (config.enableEmailExtraction) await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
       const currentCompensation = { min: compensation.min ?? null, max: compensation.max ?? null, currency: compensation.currency ?? '', period: compensation.period ?? '' };
       const currentDescriptionHash = descriptionHash(listing.description);
       if (isNew) {

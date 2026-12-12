@@ -56,6 +56,7 @@ export const config = {
   enableListings: bool(process.env.ENABLE_LISTINGS, true),
   listingsPollIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.LISTINGS_POLL_INTERVAL_MS, minimumPollIntervalMs)),
   listingsPollConcurrency: 1,
+  enableEmailExtraction: bool(process.env.ENABLE_EMAIL_EXTRACTION, false),
   enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
   companyEnrichmentIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.COMPANY_ENRICHMENT_INTERVAL_MS, minimumPollIntervalMs)),
   companyEnrichmentConcurrency: 1,

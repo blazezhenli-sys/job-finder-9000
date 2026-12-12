@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { config } from '../config.js';
 import { extractEmails, type EmailObservation } from './emails.js';
 
 export type SocialPlatform = 'linkedin' | 'x' | 'github' | 'bluesky' | 'mastodon' | 'youtube' | 'instagram' | 'facebook' | 'tiktok' | 'threads';
@@ -300,8 +301,10 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
   const socialLinks = [...new Map(pages.flatMap((page) => extractSocialLinks(page.html, page.url)).map((link) => [`${link.platform}:${link.profileUrl}`, link])).values()]
     .sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
-  const emails = pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
-    .sort((a, b) => a.email.localeCompare(b.email) || a.sourceUrl.localeCompare(b.sourceUrl));
+  const emails = config.enableEmailExtraction
+    ? pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
+      .sort((a, b) => a.email.localeCompare(b.email) || a.sourceUrl.localeCompare(b.sourceUrl))
+    : [];
   const linkedInPage = socialLinks.find((link) => link.platform === 'linkedin') ?? (knownLinkedInUrl ? { platform: 'linkedin' as const, profileUrl: knownLinkedInUrl, sourceUrl: website } : undefined);
   let companySize = 'unknown';
   let employeeCount: number | null = null;
@@ -322,5 +325,5 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
     }
   }
-  return { socialLinks, careerUrl, emails, scannedEmailPageUrls: pages.map((page) => page.url), pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
+  return { socialLinks, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }
