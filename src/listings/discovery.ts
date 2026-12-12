@@ -528,13 +528,13 @@ export async function createDiscoveryJob(mode: DiscoveryMode = 'recent', selecte
   if (!active.rows[0]) {
     const resumable = await pool.query(`SELECT j.* FROM listing_discovery_jobs j WHERE j.status='failed' AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate') ORDER BY j.updated_at DESC LIMIT 1`);
     if (resumable.rows[0]) {
-      const cursor = { ...(resumable.rows[0].cursor ?? {}), archiveSource };
+      const cursor = { ...(resumable.rows[0].cursor ?? {}), archiveSource, phase: resumable.rows[0].cursor?.phase ?? 'starting' };
       await updateJob(resumable.rows[0].id, { status: 'queued', last_error: null, cursor: JSON.stringify(cursor) });
       return { ...resumable.rows[0], status: 'queued', last_error: null, cursor };
     }
   }
   const selected = selectedProviders.filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
-  const result = await pool.query(`INSERT INTO listing_discovery_jobs (mode, providers, cursor) VALUES ($1,$2,$3) RETURNING *`, [mode, JSON.stringify(selected.length ? selected : providers), JSON.stringify({ archiveSource })]);
+  const result = await pool.query(`INSERT INTO listing_discovery_jobs (mode, providers, cursor) VALUES ($1,$2,$3) RETURNING *`, [mode, JSON.stringify(selected.length ? selected : providers), JSON.stringify({ archiveSource, phase: 'starting' })]);
   return result.rows[0];
 }
 
@@ -693,8 +693,8 @@ async function runDiscoveryCycle() {
     const active = await pool.query(`SELECT j.* FROM listing_discovery_jobs j
       WHERE j.status IN ('queued','running')
         AND NOT (j.status='queued' AND (
-          (j.cursor->>'phase'='waiting_retry' AND NULLIF(j.cursor->>'retryAt','')::timestamptz > now())
-          OR (j.cursor->>'phase'='waiting_validation'
+          (COALESCE(j.cursor->>'phase','')='waiting_retry' AND COALESCE(NULLIF(j.cursor->>'retryAt','')::timestamptz > now(), false))
+          OR (COALESCE(j.cursor->>'phase','')='waiting_validation'
             AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate')
             AND NOT EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate' AND c.next_validation_at <= now()))
         ))
