@@ -340,12 +340,19 @@ async function commonCrawlCandidates(provider: DiscoveryProvider, jobId: string)
   const collections = JSON.parse(collectionsResponse.body) as Array<{ 'cdx-api': string }>;
   const cdx = collections[0]?.['cdx-api']; if (!cdx) return [];
   for (const domain of domains[provider]) {
-    const baseQuery = `url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url`;
+    const baseQuery = `url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url&pageSize=1`;
     const pageCountResponse = await request(`${cdx}?${baseQuery}&showNumPages=true`, {}, 3);
     if (pageCountResponse.status < 200 || pageCountResponse.status >= 300) {
       throw new Error(`Common Crawl page count returned HTTP ${pageCountResponse.status} for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     }
-    const pageCount = Number(pageCountResponse.body.trim());
+    let pageCount = Number.NaN;
+    const pageCountBody = pageCountResponse.body.trim();
+    try {
+      const parsed = JSON.parse(pageCountBody) as number | { pages?: number };
+      pageCount = typeof parsed === 'number' ? parsed : Number(parsed.pages);
+    } catch {
+      pageCount = Number(pageCountBody);
+    }
     if (!Number.isSafeInteger(pageCount) || pageCount < 0) throw new Error(`Common Crawl returned an invalid page count for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     console.warn(`[worker] ATS discovery ${jobId}: Common Crawl ${provider} ${domain}: ${pageCount} pages to scan`);
     for (let page = 0; page < pageCount; page += 1) {
