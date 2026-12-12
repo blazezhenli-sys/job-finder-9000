@@ -478,9 +478,10 @@ async function refreshJobCounts(jobId: string) {
 
 export async function createDiscoveryJob(mode: DiscoveryMode = 'recent', selectedProviders: string[] = providers) {
   const active = await pool.query(`SELECT * FROM listing_discovery_jobs WHERE status IN ('queued','running') ORDER BY created_at LIMIT 1`);
-  if (active.rows[0]) return active.rows[0];
-  const resumable = await pool.query(`SELECT j.* FROM listing_discovery_jobs j WHERE j.status='failed' AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate') ORDER BY j.updated_at DESC LIMIT 1`);
-  if (resumable.rows[0]) { await updateJob(resumable.rows[0].id, { status: 'queued', last_error: null }); return { ...resumable.rows[0], status: 'queued', last_error: null }; }
+  if (!active.rows[0]) {
+    const resumable = await pool.query(`SELECT j.* FROM listing_discovery_jobs j WHERE j.status='failed' AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate') ORDER BY j.updated_at DESC LIMIT 1`);
+    if (resumable.rows[0]) { await updateJob(resumable.rows[0].id, { status: 'queued', last_error: null }); return { ...resumable.rows[0], status: 'queued', last_error: null }; }
+  }
   const selected = selectedProviders.filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
   const result = await pool.query(`INSERT INTO listing_discovery_jobs (mode, providers) VALUES ($1,$2) RETURNING *`, [mode, JSON.stringify(selected.length ? selected : providers)]);
   return result.rows[0];
@@ -578,7 +579,15 @@ async function runDiscoveryJob(jobId: string) {
 async function runDiscoveryCycle(intervalMs: number) {
   if (discoveryRunning) return; discoveryRunning = true;
   try {
-    const active = await pool.query(`SELECT * FROM listing_discovery_jobs WHERE status IN ('queued','running') ORDER BY created_at LIMIT 1`);
+    const active = await pool.query(`SELECT j.* FROM listing_discovery_jobs j
+      WHERE j.status IN ('queued','running')
+        AND NOT (j.status='queued' AND (
+          (j.cursor->>'phase'='waiting_retry' AND NULLIF(j.cursor->>'retryAt','')::timestamptz > now())
+          OR (j.cursor->>'phase'='waiting_validation'
+            AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate')
+            AND NOT EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate' AND c.next_validation_at <= now()))
+        ))
+      ORDER BY j.created_at LIMIT 1`);
     let job = active.rows[0];
     if (!job) {
       if (!(await shouldRunDiscoveryOnStartup(intervalMs))) return;
