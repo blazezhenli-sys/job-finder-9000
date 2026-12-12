@@ -53,7 +53,8 @@ export async function startWorkers() {
   setInterval(() => void deliverNotifications(), 15_000);
   setInterval(() => void removeExpired(), 60 * 60 * 1000);
   if (config.enableListings) listingTimer = startListingPolling(config.listingsPollIntervalMs);
-  if (config.enableListings) companyEnrichmentTimer = startCompanyEnrichment(config.companyEnrichmentIntervalMs);
+  if (config.enableListings && config.enableCompanyEnrichment) companyEnrichmentTimer = startCompanyEnrichment(config.companyEnrichmentIntervalMs);
+  else if (config.enableListings) console.warn('[worker] Company enrichment disabled (ENABLE_COMPANY_ENRICHMENT=false)');
   if (config.enableCompanySocialActivity) companySocialTimer = startCompanySocialPolling(config.companySocialPollIntervalMs);
   if (config.enableCompanySocialActivity) companySocialRsshubTimer = startCompanySocialRsshubPolling(config.companySocialRsshubSchedulerIntervalMs);
   if (config.enableCompanySocialActivity) void scoreUnanalyzedCompanySocialPosts().catch((error) => console.error('company social analysis backfill failed', error));

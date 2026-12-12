@@ -54,6 +54,7 @@ export const config = {
   enableListings: bool(process.env.ENABLE_LISTINGS, true),
   listingsPollIntervalMs: num(process.env.LISTINGS_POLL_INTERVAL_MS, 3_600_000),
   listingsPollConcurrency: Math.max(1, Math.floor(num(process.env.LISTINGS_POLL_CONCURRENCY, 4))),
+  enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
   companyEnrichmentIntervalMs: num(process.env.COMPANY_ENRICHMENT_INTERVAL_MS, 3_600_000),
   companyEnrichmentConcurrency: Math.max(1, Math.floor(num(process.env.COMPANY_ENRICHMENT_CONCURRENCY, 2))),
   enableCompanySocialActivity: bool(process.env.ENABLE_COMPANY_SOCIAL_ACTIVITY, true),
