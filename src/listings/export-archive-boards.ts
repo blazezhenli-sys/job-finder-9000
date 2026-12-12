@@ -135,6 +135,12 @@ async function pageLinesWithRetry(url: string, label: string) {
   return lines;
 }
 
+function isPageExhaustion(error: unknown, requestedPage: number) {
+  if (!(error instanceof Error)) return false;
+  const match = error.message.match(/HTTP 400:.*?"message"\s*:\s*"Page (\d+) invalid: First Page is 0, Last Page is (\d+)"/s);
+  return Boolean(match && Number(match[1]) === requestedPage && requestedPage === Number(match[2]) + 1);
+}
+
 async function main() {
   const { selected, output } = argumentsFrom(process.argv.slice(2));
   const tempOutput = `${output}.partial`;
@@ -177,7 +183,12 @@ async function main() {
         while (page < 20_000) {
           const query = new URLSearchParams({ url: domain, matchType: 'domain', output: 'json', fl: 'url', pageSize: '1', page: String(page) });
           const label = `Common Crawl ${provider}/${domain} page ${page}`;
-          const pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, label);
+          let pageLines: string[];
+          try { pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, label); }
+          catch (error) {
+            if (!isPageExhaustion(error, page)) throw error;
+            pageLines = [];
+          }
           if (!pageLines.length) {
             console.log(`Exhausted ${provider} · ${domain} after ${page} page(s)`);
             checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
