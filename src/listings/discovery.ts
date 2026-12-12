@@ -201,12 +201,14 @@ export async function createUploadedDiscoveryJob(candidates: UploadCandidate[], 
 let discoveryRunning = false;
 async function runDiscoveryCycle() {
   if (discoveryRunning) return; discoveryRunning = true;
+  let activeJobId: string | undefined;
   try {
     const result = await pool.query(`UPDATE listing_discovery_jobs SET status='running', started_at=COALESCE(started_at,now()), updated_at=now()
       WHERE id=(SELECT id FROM listing_discovery_jobs WHERE status='queued'
         AND NOT (cursor->>'phase'='waiting_validation' AND NULLIF(cursor->>'nextValidationAt','')::timestamptz > now())
         ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
     const job = result.rows[0]; if (!job) return;
+    activeJobId = job.id;
     const pending = await pool.query(`SELECT id, provider, board_identifier, board_url, employer_name, discovery_source FROM listing_discovery_candidates
       WHERE discovery_job_id=$1 AND status='candidate' AND next_validation_at <= now() ORDER BY created_at LIMIT 200`, [job.id]);
     await pool.query(`UPDATE listing_discovery_jobs SET cursor=COALESCE(cursor,'{}'::jsonb) || '{"phase":"validating"}'::jsonb, updated_at=now() WHERE id=$1`, [job.id]);
@@ -222,19 +224,28 @@ async function runDiscoveryCycle() {
     const phase = done ? 'completed' : 'waiting_validation';
     const updated = await pool.query(`UPDATE listing_discovery_jobs SET status=$2, finished_at=CASE WHEN $2='completed' THEN now() ELSE finished_at END,
       candidates_seen=$3, candidates_validated=$4, boards_imported=$5, error_count=error_count+$6,
-      last_error=NULL, cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('phase',$7,'nextValidationAt',$8), updated_at=now() WHERE id=$1 AND status='running' RETURNING id`,
+      last_error=NULL, cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('phase',$7::text,'nextValidationAt',$8::timestamptz), updated_at=now() WHERE id=$1 AND status='running' RETURNING id`,
     [job.id, done ? 'completed' : 'queued', counts.rows[0].seen, counts.rows[0].validated, counts.rows[0].imported, errors, phase, remaining.rows[0].next_at]);
     if (updated.rows[0]) events.emit('listing-discovery', { jobId: job.id, status: done ? 'completed' : 'queued' });
-  } catch (error) { console.error('listing discovery validation cycle failed:', error); }
+  } catch (error) {
+    console.error('listing discovery validation cycle failed:', error);
+    if (activeJobId) {
+      try {
+        await pool.query(`UPDATE listing_discovery_jobs SET status='queued', last_error=$2,
+          cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('phase','waiting_validation','nextValidationAt',now()+interval '1 minute'), updated_at=now()
+          WHERE id=$1 AND status='running'`, [activeJobId, error instanceof Error ? error.message : String(error)]);
+      } catch (requeueError) { console.error(`Unable to requeue discovery job ${activeJobId}:`, requeueError); }
+    }
+  }
   finally { discoveryRunning = false; }
 }
 
 export async function startListingDiscovery() {
   console.warn('[worker] ATS board upload validation enabled; no archive scraping; queue poll every 15000ms');
   const recovered = await pool.query(`UPDATE listing_discovery_jobs
-    SET status='queued', cursor=(COALESCE(cursor,'{}'::jsonb) - 'currentProvider' - 'retryAt') || '{"phase":"validating","source":"legacy_scraper_removed"}'::jsonb, updated_at=now()
-    WHERE status='running' AND COALESCE(cursor->>'source','') <> 'uploaded_file' RETURNING id`);
-  if (recovered.rowCount) console.warn(`[worker] ATS discovery: moved ${recovered.rowCount} legacy archive job(s) to candidate validation only`);
+    SET status='queued', cursor=(COALESCE(cursor,'{}'::jsonb) - 'currentProvider' - 'retryAt') || '{"phase":"validating"}'::jsonb, updated_at=now()
+    WHERE status='running' RETURNING id`);
+  if (recovered.rowCount) console.warn(`[worker] ATS discovery: requeued ${recovered.rowCount} interrupted job(s) for validation only`);
   void runDiscoveryCycle();
   return setInterval(() => void runDiscoveryCycle(), 15_000);
 }
