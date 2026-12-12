@@ -361,7 +361,10 @@ async function commonCrawlCandidates(provider: DiscoveryProvider, jobId: string)
   const collections = JSON.parse(collectionsResponse.body) as Array<{ 'cdx-api': string }>;
   const cdx = collections[0]?.['cdx-api']; if (!cdx) return [];
   for (const domain of domains[provider]) {
-    const baseQuery = `url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url&pageSize=1`;
+    // Match the registered domain and its tenant subdomains. A prefix query
+    // like "domain/*" only searches the exact host and misses ATS tenants
+    // hosted on subdomains (for example, company.wd1.myworkdayjobs.com).
+    const baseQuery = `url=${encodeURIComponent(domain)}&matchType=domain&output=json&fl=url&pageSize=1`;
     const countStartedAt = Date.now();
     console.warn(`[worker] ATS discovery ${jobId}: BEGIN Common Crawl page-count request (${provider}; ${domain})`);
     const countHeartbeat = setInterval(() => console.warn(`[worker] ATS discovery ${jobId}: Common Crawl page-count request still in flight (${provider}; ${domain}; ${Math.round((Date.now() - countStartedAt) / 1000)}s)`), 15_000);
