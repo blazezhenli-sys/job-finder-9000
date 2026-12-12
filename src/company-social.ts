@@ -318,7 +318,7 @@ async function fetchAccount(link: SocialLink, cutoff: Date): Promise<CompanySoci
 async function finishTask(taskId: string, link: SocialLink, result: SocialPollResult) {
   await pool.query(`UPDATE company_social_poll_tasks SET status=$2, completed_at=now(), posts_seen=$3, new_posts=$4, error=$5 WHERE id=$1`, [taskId, result.status, result.postsSeen, result.newPosts, result.error ?? null]);
   const successIntervalMs = isRsshubPlatform(link.platform) ? config.companySocialRsshubPollIntervalMs : config.companySocialPollIntervalMs;
-  const failureIntervalMs = result.retryAfterMs ?? (isRsshubPlatform(link.platform) ? config.companySocialRsshubPollIntervalMs : 3_600_000);
+  const failureIntervalMs = Math.max(3_600_000, result.retryAfterMs ?? (isRsshubPlatform(link.platform) ? config.companySocialRsshubPollIntervalMs : 3_600_000));
   if (result.status === 'completed') {
     await pool.query(`UPDATE company_social_links SET social_poll_last_attempted_at=now(), social_poll_last_success_at=now(), social_poll_next_at=now() + ($2::text || ' milliseconds')::interval, social_poll_error=NULL, social_poll_consecutive_failures=0, updated_at=now() WHERE id=$1`, [link.id, successIntervalMs]);
   } else {

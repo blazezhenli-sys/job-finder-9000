@@ -9,6 +9,7 @@ const API = 'https://hacker-news.firebaseio.com/v0';
 export class HackerNewsSource implements SourceAdapter {
   readonly source = 'hacker_news' as const;
   private stopped = false;
+  private polling = false;
   private timer?: NodeJS.Timeout;
 
   async start(onPost: (post: NormalizedPost, cursor?: string, recovered?: boolean) => Promise<void>, onHealth: (health: Partial<SourceHealth>) => void) {
@@ -18,9 +19,10 @@ export class HackerNewsSource implements SourceAdapter {
   }
 
   private async poll(onPost: (post: NormalizedPost, cursor?: string, recovered?: boolean) => Promise<void>, onHealth: (health: Partial<SourceHealth>) => void) {
-    if (this.stopped) return;
+    if (this.stopped || this.polling) return;
+    this.polling = true;
     try {
-      const max = await fetch(`${API}/maxitem.json`).then((r) => r.json() as Promise<number>);
+      const max = await fetch(`${API}/maxitem.json`, { signal: AbortSignal.timeout(20_000) }).then((r) => r.json() as Promise<number>);
       const result = await pool.query('SELECT cursor FROM ingestion_states WHERE source = $1', [this.source]);
       const last = Number(result.rows[0]?.cursor ?? 0);
       const firstRun = !last;
@@ -28,7 +30,7 @@ export class HackerNewsSource implements SourceAdapter {
       // A first run is intentionally bounded to the latest 100 items to avoid a historical flood.
       const ids = Array.from({ length: Math.min(max - start + 1, firstRun ? 100 : 500) }, (_, index) => max - index).filter((id) => id >= start).reverse();
       for (const id of ids) {
-        const item = await fetch(`${API}/item/${id}.json`).then((r) => r.json() as Promise<HnItem | null>);
+        const item = await fetch(`${API}/item/${id}.json`, { signal: AbortSignal.timeout(20_000) }).then((r) => r.json() as Promise<HnItem | null>);
         if (!item || item.deleted || item.dead || !item.by || (!item.title && !item.text)) continue;
         const text = [item.title, item.text?.replace(/<[^>]*>/g, ' ')].filter(Boolean).join('\n');
         await onPost({
@@ -48,6 +50,8 @@ export class HackerNewsSource implements SourceAdapter {
       onHealth({ source: this.source, connected: true, lastEventAt: new Date().toISOString(), lastSuccessAt: new Date().toISOString(), error: null });
     } catch (error) {
       onHealth({ source: this.source, connected: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.polling = false;
     }
   }
 

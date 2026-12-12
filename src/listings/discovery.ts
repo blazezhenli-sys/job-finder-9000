@@ -450,7 +450,7 @@ async function validateCandidate(row: { id: string; provider: DiscoveryProvider;
     status = matchedStatus ? Number(matchedStatus[1]) : 0;
   }
   const valid = status >= 200 && status < 300;
-  await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2, status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=404 THEN 'rejected' ELSE 'candidate' END, next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN now() ELSE now() + ((LEAST(validation_attempts+1, 6) * 30)::text || ' seconds')::interval END, last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid ? null : errorMessage ?? `HTTP ${status}`]);
+  await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2, status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=404 THEN 'rejected' ELSE 'candidate' END, next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN now() ELSE now() + interval '1 hour' END, last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid ? null : errorMessage ?? `HTTP ${status}`]);
   if (valid) await importCandidate(row);
   return valid;
 }
@@ -459,9 +459,9 @@ async function updateJob(jobId: string, values: Record<string, unknown>) {
   const assignments = Object.keys(values).map((key, index) => `${key}=$${index + 2}`); await pool.query(`UPDATE listing_discovery_jobs SET ${assignments.join(',')}, updated_at=now() WHERE id=$1`, [jobId, ...Object.values(values)]);
 }
 
-function scheduleDiscoveryRetry(delayMs = 60_000) {
+function scheduleDiscoveryRetry(delayMs = 3_600_000) {
   if (discoveryRetryTimer) return;
-  discoveryRetryTimer = setTimeout(() => { discoveryRetryTimer = undefined; void runDiscoveryCycle(config.listingDiscoveryIntervalMs).catch((error) => console.error('listing discovery retry failed', error)); }, delayMs);
+  discoveryRetryTimer = setTimeout(() => { discoveryRetryTimer = undefined; void runDiscoveryCycle(config.listingDiscoveryIntervalMs).catch((error) => console.error('listing discovery retry failed', error)); }, Math.max(3_600_000, delayMs));
 }
 
 async function refreshJobCounts(jobId: string) {
@@ -484,7 +484,7 @@ async function runDiscoveryJob(jobId: string) {
   console.warn(`[worker] ATS discovery ${jobId} started (${job.mode}; ${(job.providers as string[]).join(', ')})`);
   await updateJob(jobId, { status: 'running', started_at: job.started_at ?? new Date() });
   const selected = (job.providers as string[]).filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
-  const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number };
+  const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number; retryAt?: string };
   if (cursor.collected?.length) console.warn(`[worker] ATS discovery ${jobId}: resuming; already collected ${cursor.collected.join(', ')}`);
   try {
     let recentSince: Date | undefined;
@@ -522,7 +522,7 @@ async function runDiscoveryJob(jobId: string) {
         if (!candidates.length) { collectionError = `${provider}: ${error instanceof Error ? error.message : String(error)}`; break; }
       }
       if (!streamed) for (const candidate of candidates) await upsertCandidate(candidate, jobId);
-      cursor.collected = [...(cursor.collected ?? []), provider]; delete cursor.currentProvider;
+      cursor.collected = [...(cursor.collected ?? []), provider]; delete cursor.currentProvider; delete cursor.retryAt;
       await updateJob(jobId, { cursor: JSON.stringify(cursor), request_count: Number(job.request_count) + candidates.length });
       console.warn(`[worker] ATS discovery ${jobId}: collected ${provider} (${candidates.length} candidate boards)`);
       await refreshJobCounts(jobId);
@@ -552,7 +552,13 @@ async function runDiscoveryJob(jobId: string) {
     console.warn(`[worker] ATS discovery ${jobId}: validation batch complete (${completed} processed, ${errors} errors)`);
     const remaining = await pool.query(`SELECT count(*)::int AS count FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate'`, [jobId]);
     if (remaining.rows[0].count === 0 && !collectionError && selected.every((value) => cursor.collected?.includes(value))) { cursor.phase = 'completed'; await updateJob(jobId, { status: 'completed', finished_at: new Date(), error_count: errors, last_error: null, cursor: JSON.stringify(cursor) }); }
-    else { cursor.phase = collectionError ? 'waiting_retry' : 'waiting_validation'; await updateJob(jobId, { status: 'queued', error_count: errors, last_error: collectionError ?? null, cursor: JSON.stringify(cursor) }); scheduleDiscoveryRetry(); }
+    else {
+      cursor.phase = collectionError ? 'waiting_retry' : 'waiting_validation';
+      if (collectionError) cursor.retryAt = new Date(Date.now() + 3_600_000).toISOString();
+      else delete cursor.retryAt;
+      await updateJob(jobId, { status: 'queued', error_count: errors, last_error: collectionError ?? null, cursor: JSON.stringify(cursor) });
+      scheduleDiscoveryRetry();
+    }
     events.emit('listing-discovery', { jobId, status: remaining.rows[0].count === 0 && !collectionError ? 'completed' : 'queued' });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -572,7 +578,17 @@ async function runDiscoveryCycle(intervalMs: number) {
       const completed = await pool.query(`SELECT 1 FROM listing_discovery_jobs WHERE status='completed' LIMIT 1`);
       job = await createDiscoveryJob(completed.rows.length ? 'recent' : 'full');
     }
-    const cursor = (job.cursor ?? {}) as { phase?: string };
+    const cursor = (job.cursor ?? {}) as { phase?: string; retryAt?: string };
+    if (cursor.phase === 'waiting_retry' && cursor.retryAt) {
+      const retryAt = new Date(cursor.retryAt).getTime();
+      if (Number.isFinite(retryAt) && retryAt > Date.now()) {
+        if (!discoveryRetryTimer) {
+          console.warn(`[worker] ATS discovery ${job.id}: collection retry scheduled at ${new Date(retryAt).toISOString()}`);
+          scheduleDiscoveryRetry(retryAt - Date.now());
+        }
+        return;
+      }
+    }
     if (cursor.phase === 'waiting_validation') {
       const pending = await pool.query(`SELECT count(*) FILTER (WHERE next_validation_at <= now())::int AS due, min(next_validation_at) FILTER (WHERE status='candidate') AS next_at FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate'`, [job.id]);
       if (pending.rows[0].due === 0 && pending.rows[0].next_at) {

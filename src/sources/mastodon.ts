@@ -55,7 +55,7 @@ export class MastodonSource implements SourceAdapter {
 
   private async streamingBase(instance: string): Promise<string> {
     try {
-      const response = await fetch(`${instance}/api/v2/instance`);
+      const response = await fetch(`${instance}/api/v2/instance`, { signal: AbortSignal.timeout(20_000) });
       if (response.ok) {
         const metadata = await response.json() as MastodonInstance;
         if (metadata.configuration?.urls?.streaming) return metadata.configuration.urls.streaming.replace(/\/$/, '');

@@ -76,6 +76,7 @@ let technologyTaxonomy: Array<{ label: string; aliases: string[] }> = [
   { label: 'pytorch', aliases: ['pytorch'] },
   { label: 'tensorflow', aliases: ['tensorflow'] }
 ];
+let compiledTechnologyTaxonomy: Array<{ label: string; patterns: RegExp[] }>;
 
 export async function loadTechnologyTaxonomy() {
   const result = await pool.query<{ canonical: string; alias: string }>('SELECT canonical, alias FROM listing_technology_aliases WHERE enabled=true ORDER BY canonical, alias');
@@ -83,6 +84,7 @@ export async function loadTechnologyTaxonomy() {
   const grouped = new Map<string, string[]>();
   for (const row of result.rows) grouped.set(row.canonical, [...(grouped.get(row.canonical) ?? []), row.alias]);
   technologyTaxonomy = [...grouped.entries()].map(([label, aliases]) => ({ label, aliases }));
+  compiledTechnologyTaxonomy = compileTechnologyTaxonomy(technologyTaxonomy);
 }
 
 function body(listing: ListingText): string {
@@ -94,6 +96,12 @@ function boundaryPattern(alias: string): RegExp {
   return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i');
 }
 
+function compileTechnologyTaxonomy(taxonomy: Array<{ label: string; aliases: string[] }>) {
+  return taxonomy.map(({ label, aliases }) => ({ label, patterns: aliases.map(boundaryPattern) }));
+}
+
+compiledTechnologyTaxonomy = compileTechnologyTaxonomy(technologyTaxonomy);
+
 export function classifyEngineeringSpecialties(listing: ListingText): string[] {
   const text = body(listing);
   return specialtyPatterns.filter(([, pattern]) => pattern.test(text)).map(([specialty]) => specialty);
@@ -101,7 +109,7 @@ export function classifyEngineeringSpecialties(listing: ListingText): string[] {
 
 export function extractListingTechnologies(listing: ListingText): string[] {
   const text = body(listing);
-  return technologyTaxonomy.filter(({ label, aliases }) => aliases.some((alias) => boundaryPattern(alias).test(text))).map(({ label }) => label);
+  return compiledTechnologyTaxonomy.filter(({ patterns }) => patterns.some((pattern) => pattern.test(text))).map(({ label }) => label);
 }
 
 export function classifyJobCategory(listing: ListingText, specialties = classifyEngineeringSpecialties(listing)): string {

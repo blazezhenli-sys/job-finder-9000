@@ -16,6 +16,7 @@ export class RedditSource implements SourceAdapter {
   private timer?: NodeJS.Timeout;
   private token = '';
   private initial = true;
+  private polling = false;
 
   async start(onPost: (post: NormalizedPost, cursor?: string, recovered?: boolean) => Promise<void>, onHealth: (health: Partial<SourceHealth>) => void) {
     this.stopped = false;
@@ -29,7 +30,7 @@ export class RedditSource implements SourceAdapter {
 
   private async accessToken() {
     const basic = Buffer.from(`${config.redditClientId}:${config.redditClientSecret}`).toString('base64');
-    const response = await fetch('https://www.reddit.com/api/v1/access_token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': config.redditUserAgent }, body: 'grant_type=client_credentials' });
+    const response = await fetch('https://www.reddit.com/api/v1/access_token', { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': config.redditUserAgent }, body: 'grant_type=client_credentials', signal: AbortSignal.timeout(20_000) });
     if (!response.ok) throw new Error(`Reddit OAuth returned HTTP ${response.status}`);
     const body = await response.json() as { access_token?: string };
     if (!body.access_token) throw new Error('Reddit OAuth response did not include an access token');
@@ -38,14 +39,15 @@ export class RedditSource implements SourceAdapter {
 
   private async listing(path: string): Promise<RedditListing> {
     if (!this.token) await this.accessToken();
-    let response = await fetch(`https://oauth.reddit.com${path}`, { headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': config.redditUserAgent } });
-    if (response.status === 401) { await this.accessToken(); response = await fetch(`https://oauth.reddit.com${path}`, { headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': config.redditUserAgent } }); }
+    let response = await fetch(`https://oauth.reddit.com${path}`, { headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': config.redditUserAgent }, signal: AbortSignal.timeout(20_000) });
+    if (response.status === 401) { await this.accessToken(); response = await fetch(`https://oauth.reddit.com${path}`, { headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': config.redditUserAgent }, signal: AbortSignal.timeout(20_000) }); }
     if (!response.ok) throw new Error(`Reddit API returned HTTP ${response.status} for ${path}`);
     return await response.json() as RedditListing;
   }
 
   private async poll(onPost: (post: NormalizedPost, cursor?: string, recovered?: boolean) => Promise<void>, onHealth: (health: Partial<SourceHealth>) => void) {
-    if (this.stopped) return;
+    if (this.stopped || this.polling) return;
+    this.polling = true;
     try {
       for (const subreddit of config.redditSubreddits) {
         const paths = [`/r/${encodeURIComponent(subreddit)}/new.json?limit=100&raw_json=1`, `/r/${encodeURIComponent(subreddit)}/comments.json?limit=100&raw_json=1`];
@@ -77,6 +79,8 @@ export class RedditSource implements SourceAdapter {
       onHealth({ source: this.source, connected: true, lastEventAt: new Date().toISOString(), lastSuccessAt: new Date().toISOString(), error: null });
     } catch (error) {
       onHealth({ source: this.source, connected: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.polling = false;
     }
   }
 

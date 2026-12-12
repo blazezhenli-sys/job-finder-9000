@@ -57,7 +57,10 @@ function htmlToText(value: string): string {
 }
 
 function normalizeObfuscation(value: string): string {
-  return text(value)
+  // `visible` has already had HTML entities, zero-width characters, and
+  // repeated whitespace normalized. Keep this pass to the two obfuscation
+  // substitutions instead of rescanning/normalizing the whole page again.
+  return value
     .replace(/\s*(?:\[|\(|\{|\b)\s*at\s*(?:\]|\)|\}|\b)\s*/gi, '@')
     .replace(/\s*(?:\[|\(|\{|\b)\s*dot\s*(?:\]|\)|\}|\b)\s*/gi, '.');
 }
@@ -92,8 +95,9 @@ export function extractEmails(value: string, sourceUrl: string, sourceType: Emai
   const html = decodeHtml(value);
   const visible = htmlToText(html);
   const candidates: Array<{ email: string; context: string }> = [];
-  const addMatches = (input: string) => {
-    for (const match of normalizeObfuscation(input).matchAll(emailPattern)) {
+  const addMatches = (input: string, obfuscated = false) => {
+    const searchable = obfuscated ? normalizeObfuscation(input) : input;
+    for (const match of searchable.matchAll(emailPattern)) {
       const email = cleanCandidate(match[0]);
       if (validEmail(email)) candidates.push({ email, context: candidateContext(input, match.index ?? 0, (match.index ?? 0) + match[0].length) });
     }
@@ -102,8 +106,11 @@ export function extractEmails(value: string, sourceUrl: string, sourceType: Emai
     const email = cleanCandidate(match[1]);
     if (validEmail(email)) candidates.push({ email, context: candidateContext(html, match.index ?? 0, (match.index ?? 0) + match[0].length) });
   }
-  addMatches(visible);
+  // Raw HTML includes emails in attributes and scripts. Scan it without the
+  // costly obfuscation substitutions; the visible text pass below handles
+  // obfuscated addresses after tags and scripts have been removed.
   addMatches(html);
+  addMatches(visible, true);
   const found = new Map<string, EmailObservation>();
   for (const candidate of candidates) {
     const existing = found.get(candidate.email);
