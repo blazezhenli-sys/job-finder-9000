@@ -602,10 +602,11 @@ app.get('/api/listing-discovery/candidates', async (request) => {
 });
 
 app.post('/api/listing-discovery/jobs', async (request, reply) => {
-  const body = request.body as { mode?: string; providers?: string[] };
+  const body = request.body as { mode?: string; providers?: string[]; archiveSource?: string };
   if (body.mode && !['full', 'recent'].includes(body.mode)) return reply.code(400).send({ error: 'mode must be full or recent' });
+  if (body.archiveSource && !['internet_archive_then_common_crawl', 'common_crawl_only'].includes(body.archiveSource)) return reply.code(400).send({ error: 'archiveSource must be internet_archive_then_common_crawl or common_crawl_only' });
   const mode = body.mode === 'full' ? 'full' : 'recent';
-  return reply.code(202).send(await createDiscoveryJob(mode, body.providers ?? ['greenhouse', 'ashby', 'lever']));
+  return reply.code(202).send(await createDiscoveryJob(mode, body.providers ?? ['greenhouse', 'ashby', 'lever'], body.archiveSource as 'internet_archive_then_common_crawl' | 'common_crawl_only' | undefined));
 });
 
 app.patch('/api/opportunities/:id', async (request, reply) => {

@@ -9,6 +9,7 @@ import { ensureEmployerForBoard } from './employer-resolution.js';
 
 export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
 type DiscoveryMode = 'full' | 'recent';
+export type DiscoveryArchiveSource = 'internet_archive_then_common_crawl' | 'common_crawl_only';
 type Candidate = { provider: DiscoveryProvider; identifier: string; boardUrl: string; sourceUrl: string; source: string; metadata?: Record<string, unknown> };
 
 const providers: DiscoveryProvider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal'];
@@ -479,14 +480,18 @@ async function refreshJobCounts(jobId: string) {
   await updateJob(jobId, { candidates_seen: counts.rows[0].seen, candidates_validated: counts.rows[0].validated, boards_imported: counts.rows[0].imported });
 }
 
-export async function createDiscoveryJob(mode: DiscoveryMode = 'recent', selectedProviders: string[] = providers) {
+export async function createDiscoveryJob(mode: DiscoveryMode = 'recent', selectedProviders: string[] = providers, archiveSource: DiscoveryArchiveSource = 'internet_archive_then_common_crawl') {
   const active = await pool.query(`SELECT * FROM listing_discovery_jobs WHERE status IN ('queued','running') ORDER BY created_at LIMIT 1`);
   if (!active.rows[0]) {
     const resumable = await pool.query(`SELECT j.* FROM listing_discovery_jobs j WHERE j.status='failed' AND EXISTS (SELECT 1 FROM listing_discovery_candidates c WHERE c.discovery_job_id=j.id AND c.status='candidate') ORDER BY j.updated_at DESC LIMIT 1`);
-    if (resumable.rows[0]) { await updateJob(resumable.rows[0].id, { status: 'queued', last_error: null }); return { ...resumable.rows[0], status: 'queued', last_error: null }; }
+    if (resumable.rows[0]) {
+      const cursor = { ...(resumable.rows[0].cursor ?? {}), archiveSource };
+      await updateJob(resumable.rows[0].id, { status: 'queued', last_error: null, cursor: JSON.stringify(cursor) });
+      return { ...resumable.rows[0], status: 'queued', last_error: null, cursor };
+    }
   }
   const selected = selectedProviders.filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
-  const result = await pool.query(`INSERT INTO listing_discovery_jobs (mode, providers) VALUES ($1,$2) RETURNING *`, [mode, JSON.stringify(selected.length ? selected : providers)]);
+  const result = await pool.query(`INSERT INTO listing_discovery_jobs (mode, providers, cursor) VALUES ($1,$2,$3) RETURNING *`, [mode, JSON.stringify(selected.length ? selected : providers), JSON.stringify({ archiveSource })]);
   return result.rows[0];
 }
 
@@ -495,7 +500,9 @@ async function runDiscoveryJob(jobId: string) {
   console.warn(`[worker] ATS discovery ${jobId} started (${job.mode}; ${(job.providers as string[]).join(', ')})`);
   await updateJob(jobId, { status: 'running', started_at: job.started_at ?? new Date() });
   const selected = (job.providers as string[]).filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
-  const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number; retryAt?: string };
+  const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number; retryAt?: string; archiveSource?: DiscoveryArchiveSource };
+  const archiveSource = cursor.archiveSource === 'common_crawl_only' ? 'common_crawl_only' : 'internet_archive_then_common_crawl';
+  console.warn(`[worker] ATS discovery ${jobId}: archive source ${archiveSource}`);
   if (cursor.collected?.length) console.warn(`[worker] ATS discovery ${jobId}: resuming; already collected ${cursor.collected.join(', ')}`);
   try {
     let recentSince: Date | undefined;
@@ -516,12 +523,22 @@ async function runDiscoveryJob(jobId: string) {
       let candidates: Candidate[];
       let streamed = false;
       try {
-        candidates = await archiveCandidates(provider, job.mode as DiscoveryMode, jobId, async (progress) => {
-          Object.assign(cursor, progress);
-          await updateJob(jobId, { cursor: JSON.stringify(cursor) });
-        }, recentSince);
-        streamed = true;
+        if (archiveSource === 'common_crawl_only') {
+          candidates = await commonCrawlCandidates(provider, jobId);
+          streamed = true;
+        } else {
+          candidates = await archiveCandidates(provider, job.mode as DiscoveryMode, jobId, async (progress) => {
+            Object.assign(cursor, progress);
+            await updateJob(jobId, { cursor: JSON.stringify(cursor) });
+          }, recentSince);
+          streamed = true;
+        }
       } catch (error) {
+        if (archiveSource === 'common_crawl_only') {
+          collectionError = `${provider}: Common Crawl: ${error instanceof Error ? error.message : String(error)}`;
+          console.error(`[worker] ATS discovery ${jobId}: Common Crawl failed for ${provider} (${collectionError})`);
+          break;
+        }
         console.warn(`[worker] ATS discovery ${jobId}: Internet Archive failed for ${provider}; trying Common Crawl (${error instanceof Error ? error.message : String(error)})`);
         try {
           candidates = await commonCrawlCandidates(provider, jobId);
