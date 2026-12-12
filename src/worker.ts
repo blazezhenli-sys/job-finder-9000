@@ -36,8 +36,8 @@ export async function startWorkers() {
     await startDeferredMigrations();
   }
   if (config.enableListings && config.enableListingDiscovery) {
-    console.warn(`[worker] ATS discovery enabled; queue poll every ${Math.min(config.listingDiscoveryIntervalMs, 15_000)}ms`);
-    discoveryTimer = await startListingDiscovery(config.listingDiscoveryIntervalMs);
+    console.warn('[worker] ATS discovery enabled; manual jobs only; queue poll every 15000ms');
+    discoveryTimer = await startListingDiscovery();
   }
   await loadTechnologyTaxonomy();
   if (config.enablePosts) {
