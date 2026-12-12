@@ -227,15 +227,19 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 }
 
 export async function consumeJsonArrayRows(chunk: string, state: { depth: number; inString: boolean; escaped: boolean; row?: string }, onRow: (row: unknown[]) => Promise<void>) {
-  for (const character of chunk) {
+  let segmentStart = 0;
+  for (let index = 0; index < chunk.length; index += 1) {
+    const character = chunk[index];
     if (!state.row) {
       if (character === '[') {
         state.depth += 1;
-        if (state.depth === 2) state.row = '[';
+        if (state.depth === 2) {
+          state.row = '[';
+          segmentStart = index + 1;
+        }
       }
       continue;
     }
-    state.row += character;
     if (state.inString) {
       if (state.escaped) state.escaped = false;
       else if (character === '\\') state.escaped = true;
@@ -247,12 +251,15 @@ export async function consumeJsonArrayRows(chunk: string, state: { depth: number
     else if (character === ']' || character === '}') {
       state.depth -= 1;
       if (state.depth === 1) {
+        state.row += chunk.slice(segmentStart, index + 1);
         const row = JSON.parse(state.row) as unknown;
         state.row = undefined;
+        segmentStart = index + 1;
         await onRow(Array.isArray(row) ? row : []);
       }
     }
   }
+  if (state.row) state.row += chunk.slice(segmentStart);
 }
 
 function addUrl(seen: Map<string, Candidate>, provider: DiscoveryProvider, url: string, source: string, metadata: Record<string, unknown> = {}) {
