@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { once } from 'node:events';
 
@@ -14,6 +14,7 @@ const domains: Record<Provider, string[]> = {
 };
 const junk = new Set(['api', 'static', 'assets', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
 const userAgent = 'hiring-signal-local-board-export/0.1';
+const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 function boardFromUrl(value: string): Board | null {
   let url: URL;
@@ -59,26 +60,41 @@ function boardFromUrl(value: string): Board | null {
   return { provider, board_identifier: identifier, board_url: boardUrl, employer_name: identifier, source_url: value };
 }
 
-async function getText(url: string): Promise<string> {
+function retryDelay(attempt: number, retryAfter?: string | null) {
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const dateDelay = Date.parse(retryAfter) - Date.now();
+    const ms = Number.isFinite(seconds) ? seconds * 1000 : dateDelay;
+    if (Number.isFinite(ms) && ms > 0) return Math.min(120_000, ms);
+  }
+  return Math.min(120_000, 5_000 * 2 ** (attempt - 1));
+}
+
+async function fetchWithRetry(url: string, label: string): Promise<Response> {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
     try {
       const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain' }, signal: AbortSignal.timeout(90_000) });
+      if (response.ok) return response;
       const body = await response.text();
-      if (response.status >= 500 || response.status === 429) throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
-      return body;
+      const error = new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+      if (!retryableStatuses.has(response.status) || attempt === 6) throw error;
+      lastError = error;
+      const delay = retryDelay(attempt, response.headers.get('retry-after'));
+      console.warn(`${label} returned HTTP ${response.status} on attempt ${attempt}/6; retrying in ${Math.ceil(delay / 1000)}s`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     } catch (error) {
       lastError = error;
-      if (attempt < 4) {
-        const delay = Math.min(30_000, 1_000 * 2 ** (attempt - 1));
-        console.warn(`Request attempt ${attempt}/4 failed; retrying in ${delay / 1000}s: ${error instanceof Error ? error.message : String(error)}`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
+      if (attempt === 6 || (error instanceof Error && /^HTTP (?!408|425|429|500|502|503|504)/.test(error.message))) break;
+      const delay = retryDelay(attempt);
+      console.warn(`${label} failed on attempt ${attempt}/6; retrying in ${Math.ceil(delay / 1000)}s: ${error instanceof Error ? error.message : String(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
+
+async function getText(url: string): Promise<string> { return (await fetchWithRetry(url, 'Common Crawl index list')).text(); }
 
 async function* jsonLines(response: Response): AsyncGenerator<string> {
   if (!response.body) return;
@@ -104,58 +120,102 @@ function argumentsFrom(argv: string[]) {
   return { selected: [...new Set(selected)], output: path.resolve(values.get('output') || 'ats-boards.jsonl') };
 }
 
+type Checkpoint = { endpoint: string; selected: Provider[]; completedDomains: string[]; current?: { provider: Provider; domain: string; nextPage: number; lastPageHash?: string }; scannedRows: number };
+
+async function saveCheckpoint(file: string, checkpoint: Checkpoint) {
+  const temp = `${file}.tmp`;
+  await writeFile(temp, JSON.stringify(checkpoint));
+  await rename(temp, file);
+}
+
+async function pageLinesWithRetry(url: string, label: string) {
+  const response = await fetchWithRetry(url, label);
+  const lines: string[] = [];
+  for await (const line of jsonLines(response)) lines.push(line);
+  return lines;
+}
+
 async function main() {
   const { selected, output } = argumentsFrom(process.argv.slice(2));
   const tempOutput = `${output}.partial`;
-  await rm(tempOutput, { force: true });
-  const writer = createWriteStream(tempOutput, { encoding: 'utf8' });
+  const checkpointFile = `${output}.checkpoint.json`;
   const found = new Map<string, Board>();
-  let pageCount = 0;
+  let checkpoint: Checkpoint;
   try {
+    checkpoint = JSON.parse(await readFile(checkpointFile, 'utf8')) as Checkpoint;
+    if (JSON.stringify(checkpoint.selected) !== JSON.stringify(selected)) throw new Error('The existing partial export used different providers. Choose a new --output path or rerun with the same --providers.');
+    for (const line of (await readFile(tempOutput, 'utf8')).split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const board = JSON.parse(line) as Board;
+      found.set(`${board.provider}:${board.board_identifier.toLowerCase()}`, board);
+    }
+    console.log(`Resuming ${found.size} boards from the checkpoint for ${checkpoint.endpoint}`);
+  } catch (error) {
+    if (error instanceof Error && !('code' in error && error.code === 'ENOENT')) throw error;
     const collections = JSON.parse(await getText('https://index.commoncrawl.org/collinfo.json')) as Array<{ 'cdx-api'?: string }>;
     const endpoint = collections[0]?.['cdx-api'];
     if (!endpoint) throw new Error('Common Crawl did not return an index API URL.');
-    console.log(`Using latest Common Crawl index: ${endpoint}`);
+    checkpoint = { endpoint, selected, completedDomains: [], scannedRows: 0 };
+    await rm(tempOutput, { force: true });
+    await writeFile(tempOutput, '');
+    await saveCheckpoint(checkpointFile, checkpoint);
+  }
+  const writer = createWriteStream(tempOutput, { encoding: 'utf8', flags: 'a' });
+  await once(writer, 'open');
+  try {
+    console.log(`Using Common Crawl index: ${checkpoint.endpoint}`);
     for (const provider of selected) {
       for (const domain of domains[provider]) {
-        let page = 0;
-        let priorPageHash = '';
+        const domainKey = `${provider}|${domain}`;
+        if (checkpoint.completedDomains.includes(domainKey)) { console.log(`Already exhausted ${provider} · ${domain}; skipping`); continue; }
+        const resume = checkpoint.current?.provider === provider && checkpoint.current.domain === domain ? checkpoint.current : undefined;
+        let page = resume?.nextPage ?? 0;
+        let priorPageHash = resume?.lastPageHash ?? '';
+        checkpoint.current = { provider, domain, nextPage: page, lastPageHash: priorPageHash || undefined };
+        await saveCheckpoint(checkpointFile, checkpoint);
         console.log(`Scanning ${provider} · ${domain}`);
         while (page < 20_000) {
           const query = new URLSearchParams({ url: domain, matchType: 'domain', output: 'json', fl: 'url', pageSize: '1', page: String(page) });
-          const response = await fetch(`${endpoint}?${query}`, { headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain' }, signal: AbortSignal.timeout(90_000) });
-          if (!response.ok) throw new Error(`Common Crawl ${provider}/${domain} page ${page} returned HTTP ${response.status}: ${(await response.text()).slice(0, 180)}`);
-          const pageLines: string[] = [];
-          for await (const line of jsonLines(response)) pageLines.push(line);
-          if (!pageLines.length) { console.log(`Exhausted ${provider} · ${domain} after ${page} page(s)`); break; }
+          const label = `Common Crawl ${provider}/${domain} page ${page}`;
+          const pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, label);
+          if (!pageLines.length) {
+            console.log(`Exhausted ${provider} · ${domain} after ${page} page(s)`);
+            checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
+            await saveCheckpoint(checkpointFile, checkpoint);
+            break;
+          }
           const pageHash = pageLines.join('\n');
           if (pageHash === priorPageHash) throw new Error(`Common Crawl repeated page ${page}; stopping rather than exporting a partial scan.`);
           priorPageHash = pageHash;
           let added = 0;
           for (const line of pageLines) {
-            pageCount += 1;
+            checkpoint.scannedRows += 1;
             let url = '';
             try { url = (JSON.parse(line) as { url?: string }).url ?? ''; } catch { continue; }
             const board = url ? boardFromUrl(url) : null;
             if (!board || board.provider !== provider) continue;
             const key = `${board.provider}:${board.board_identifier.toLowerCase()}`;
-            if (!found.has(key)) { found.set(key, board); added += 1; }
+            if (!found.has(key)) {
+              found.set(key, board); added += 1;
+              if (!writer.write(`${JSON.stringify(board)}\n`)) await once(writer, 'drain');
+            }
           }
           console.log(`Page ${page + 1}: ${pageLines.length} index rows, ${added} new boards, ${found.size} unique total`);
           page += 1;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          checkpoint.current = { provider, domain, nextPage: page, lastPageHash: pageHash };
+          await saveCheckpoint(checkpointFile, checkpoint);
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
           if (page === 20_000) throw new Error(`Reached the safety limit of 20,000 pages for ${domain}.`);
         }
       }
     }
-    for (const board of found.values()) {
-      if (!writer.write(`${JSON.stringify(board)}\n`)) await once(writer, 'drain');
-    }
     writer.end(); await once(writer, 'finish');
     await rename(tempOutput, output);
-    console.log(`Wrote ${found.size} unique ATS boards from ${pageCount.toLocaleString()} index rows to ${output}`);
+    await rm(checkpointFile, { force: true });
+    console.log(`Wrote ${found.size} unique ATS boards from ${checkpoint.scannedRows.toLocaleString()} index rows to ${output}`);
   } catch (error) {
-    writer.destroy(); await rm(tempOutput, { force: true });
+    writer.end(); await once(writer, 'finish').catch(() => undefined);
+    console.error(`Partial results and checkpoint kept. Rerun the same command to resume from ${checkpoint.current?.provider ?? 'the next provider'} page ${checkpoint.current?.nextPage ?? 0}.`);
     throw error;
   }
 }
