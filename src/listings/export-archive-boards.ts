@@ -149,11 +149,24 @@ async function main() {
   let checkpoint: Checkpoint;
   try {
     checkpoint = JSON.parse(await readFile(checkpointFile, 'utf8')) as Checkpoint;
-    if (JSON.stringify(checkpoint.selected) !== JSON.stringify(selected)) throw new Error('The existing partial export used different providers. Choose a new --output path or rerun with the same --providers.');
-    for (const line of (await readFile(tempOutput, 'utf8')).split(/\r?\n/)) {
+    const previousSelection = new Set(checkpoint.selected);
+    const nextSelection = new Set(selected);
+    const selectionChanged = previousSelection.size !== nextSelection.size || [...previousSelection].some((provider) => !nextSelection.has(provider));
+    const partialLines = (await readFile(tempOutput, 'utf8')).split(/\r?\n/);
+    for (const line of partialLines) {
       if (!line.trim()) continue;
       const board = JSON.parse(line) as Board;
+      if (!nextSelection.has(board.provider)) continue;
       found.set(`${board.provider}:${board.board_identifier.toLowerCase()}`, board);
+    }
+    if (selectionChanged) {
+      console.log(`Updating checkpoint provider selection: ${selected.join(', ')}`);
+      await writeFile(tempOutput, [...found.values()].map((board) => JSON.stringify(board)).join('\n') + (found.size ? '\n' : ''));
+      checkpoint.selected = selected;
+      checkpoint.completedDomains = checkpoint.completedDomains.filter((key) => nextSelection.has(key.split('|', 1)[0] as Provider));
+      if (checkpoint.current && !nextSelection.has(checkpoint.current.provider)) checkpoint.current = undefined;
+      checkpoint.scannedRows = 0;
+      await saveCheckpoint(checkpointFile, checkpoint);
     }
     console.log(`Resuming ${found.size} boards from the checkpoint for ${checkpoint.endpoint}`);
   } catch (error) {
