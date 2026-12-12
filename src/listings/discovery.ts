@@ -270,7 +270,10 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     // CDX pageSize counts zipnum blocks, not result rows. The default-sized
     // domain query returns 503 for this provider, while pageSize=1 succeeds.
     const query = `url=${encodeURIComponent(domain)}&matchType=domain&fl=original&collapse=urlkey&output=json&filter=statuscode:200${from}&pageSize=1`;
-    const pageCountResponse = await request(`https://web.archive.org/cdx/search/cdx?${query}&showNumPages=true`, {}, 3);
+    // showNumPages is a special CDX response: do not include output/fl/collapse
+    // fields, or the server returns normal rows instead of the page count.
+    const pageCountQuery = `url=${encodeURIComponent(domain)}&matchType=domain&pageSize=1${from}&showNumPages=true`;
+    const pageCountResponse = await request(`https://web.archive.org/cdx/search/cdx?${pageCountQuery}`, {}, 3);
     if (pageCountResponse.status < 200 || pageCountResponse.status >= 300) {
       throw new Error(`Internet Archive page count returned HTTP ${pageCountResponse.status} for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     }
