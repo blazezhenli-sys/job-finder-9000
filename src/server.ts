@@ -6,7 +6,7 @@ import { config } from './config.js';
 import { getPreferences, getRules, migrate, pool, setPreferences, startDeferredMigrations, withTransaction } from './db.js';
 import { sendTestEmail } from './notifications.js';
 import { events, processPost } from './pipeline-service.js';
-import { createDiscoveryJob, getDiscoveryJobs } from './listings/discovery.js';
+import { cancelDiscoveryJob, createDiscoveryJob, getDiscoveryJobs } from './listings/discovery.js';
 import { calculateProspectScore, engineeringSpecialtyLabels } from './listings/company.js';
 import { getMarketCurrent, getMarketSummary, marketWhere, type MarketQuery } from './listings/market.js';
 import { jobCategoryLabels, LISTING_CLASSIFICATION_VERSION, loadTechnologyTaxonomy } from './listings/classification.js';
@@ -591,6 +591,12 @@ app.patch('/api/job-boards/:id', async (request, reply) => {
 app.delete('/api/job-boards/:id', async (request) => { await pool.query(`UPDATE job_boards SET status='disabled', updated_at=now() WHERE id=$1`, [(request.params as { id: string }).id]); return { ok: true }; });
 
 app.get('/api/listing-discovery/jobs', async (request) => ({ jobs: await getDiscoveryJobs(Number((request.query as { limit?: string }).limit) || 20) }));
+
+app.delete('/api/listing-discovery/jobs/:id', async (request, reply) => {
+  const job = await cancelDiscoveryJob((request.params as { id: string }).id);
+  if (!job) return reply.code(409).send({ error: 'Discovery job is not queued or running' });
+  return { job };
+});
 
 app.get('/api/listing-discovery/candidates', async (request) => {
   const query = request.query as { status?: string; provider?: string; limit?: string };
