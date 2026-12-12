@@ -211,12 +211,20 @@ async function runDiscoveryCycle() {
     activeJobId = job.id;
     const pending = await pool.query(`SELECT id, provider, board_identifier, board_url, employer_name, discovery_source FROM listing_discovery_candidates
       WHERE discovery_job_id=$1 AND status='candidate' AND next_validation_at <= now() ORDER BY created_at LIMIT 200`, [job.id]);
-    await pool.query(`UPDATE listing_discovery_jobs SET cursor=COALESCE(cursor,'{}'::jsonb) || '{"phase":"validating"}'::jsonb, updated_at=now() WHERE id=$1`, [job.id]);
+    let completed = 0;
+    await pool.query(`UPDATE listing_discovery_jobs SET cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('phase','validating','validationProcessed',0,'validationTotal',$2::int), updated_at=now() WHERE id=$1`, [job.id, pending.rows.length]);
     let errors = 0;
     for (const row of pending.rows) {
       const current = await pool.query('SELECT status FROM listing_discovery_jobs WHERE id=$1', [job.id]);
       if (current.rows[0]?.status !== 'running') return;
       try { await validateCandidate(row); } catch (error) { errors += 1; console.error(`[worker] ATS board validation failed (${row.provider}/${row.board_identifier}):`, error); }
+      completed += 1;
+      if (completed % 10 === 0 || completed === pending.rows.length) {
+        const progressCounts = await pool.query(`SELECT count(*)::int AS seen, count(*) FILTER (WHERE status IN ('validated','imported'))::int AS validated, count(*) FILTER (WHERE status='imported')::int AS imported FROM listing_discovery_candidates WHERE discovery_job_id=$1`, [job.id]);
+        await pool.query(`UPDATE listing_discovery_jobs SET candidates_seen=$2, candidates_validated=$3, boards_imported=$4,
+          cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('phase','validating','validationProcessed',$5::int,'validationTotal',$6::int), updated_at=now()
+          WHERE id=$1 AND status='running'`, [job.id, progressCounts.rows[0].seen, progressCounts.rows[0].validated, progressCounts.rows[0].imported, completed, pending.rows.length]);
+      }
     }
     const remaining = await pool.query(`SELECT count(*)::int AS count, min(next_validation_at) AS next_at FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate'`, [job.id]);
     const counts = await pool.query(`SELECT count(*)::int AS seen, count(*) FILTER (WHERE status IN ('validated','imported'))::int AS validated, count(*) FILTER (WHERE status='imported')::int AS imported FROM listing_discovery_candidates WHERE discovery_job_id=$1`, [job.id]);
