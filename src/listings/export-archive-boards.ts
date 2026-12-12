@@ -117,7 +117,12 @@ function argumentsFrom(argv: string[]) {
   }));
   const selected = (values.get('providers') || providers.join(',')).split(',').map((value) => value.trim().toLowerCase()).filter((value): value is Provider => providers.includes(value as Provider));
   if (!selected.length) throw new Error(`Select providers with --providers=${providers.slice(0, 3).join(',')},...`);
-  return { selected: [...new Set(selected)], output: path.resolve(values.get('output') || 'ats-boards.jsonl'), overwrite: values.has('overwrite') };
+  return { selected: [...new Set(selected)], outputPrefix: path.resolve(values.get('output') || 'ats-boards.jsonl'), overwrite: values.has('overwrite') };
+}
+
+function providerOutputPath(prefix: string, provider: Provider) {
+  const parsed = path.parse(prefix);
+  return path.join(parsed.dir, `${parsed.name}-${provider}${parsed.ext || '.jsonl'}`);
 }
 
 type Checkpoint = { endpoint: string; selected: Provider[]; completedDomains: string[]; current?: { provider: Provider; domain: string; nextPage: number; lastPageHash?: string }; scannedRows: number };
@@ -141,39 +146,30 @@ function isPageExhaustion(error: unknown, requestedPage: number) {
   return Boolean(match && Number(match[1]) === requestedPage && requestedPage === Number(match[2]) + 1);
 }
 
-async function main() {
-  const { selected, output, overwrite } = argumentsFrom(process.argv.slice(2));
+async function exportProvider(provider: Provider, output: string, overwrite: boolean) {
+  const selected = [provider];
   const tempOutput = `${output}.partial`;
   const checkpointFile = `${output}.checkpoint.json`;
   const found = new Map<string, Board>();
   let checkpoint: Checkpoint;
   try {
     checkpoint = JSON.parse(await readFile(checkpointFile, 'utf8')) as Checkpoint;
-    const previousSelection = new Set(checkpoint.selected);
-    const nextSelection = new Set(selected);
-    const selectionChanged = previousSelection.size !== nextSelection.size || [...previousSelection].some((provider) => !nextSelection.has(provider));
+    if (checkpoint.selected.length !== 1 || checkpoint.selected[0] !== provider) throw new Error(`Checkpoint for ${output} belongs to ${checkpoint.selected.join(', ')}; keeping its files unchanged.`);
     const partialLines = (await readFile(tempOutput, 'utf8')).split(/\r?\n/);
     for (const line of partialLines) {
       if (!line.trim()) continue;
       const board = JSON.parse(line) as Board;
-      if (!nextSelection.has(board.provider)) continue;
       found.set(`${board.provider}:${board.board_identifier.toLowerCase()}`, board);
-    }
-    if (selectionChanged) {
-      console.log(`Updating checkpoint provider selection: ${selected.join(', ')}`);
-      await writeFile(tempOutput, [...found.values()].map((board) => JSON.stringify(board)).join('\n') + (found.size ? '\n' : ''));
-      checkpoint.selected = selected;
-      checkpoint.completedDomains = checkpoint.completedDomains.filter((key) => nextSelection.has(key.split('|', 1)[0] as Provider));
-      if (checkpoint.current && !nextSelection.has(checkpoint.current.provider)) checkpoint.current = undefined;
-      checkpoint.scannedRows = 0;
-      await saveCheckpoint(checkpointFile, checkpoint);
     }
     console.log(`Resuming ${found.size} boards from the checkpoint for ${checkpoint.endpoint}`);
   } catch (error) {
     if (error instanceof Error && !('code' in error && error.code === 'ENOENT')) throw error;
     try {
       await access(output);
-      if (!overwrite) throw new Error(`Output file already exists: ${output}. Choose a new --output path, or pass --overwrite to replace it after the new scan completes.`);
+      if (!overwrite) {
+        console.log(`Keeping existing ${output}; pass --overwrite to refresh this provider's file.`);
+        return;
+      }
     } catch (outputError) {
       if (outputError instanceof Error && !('code' in outputError && outputError.code === 'ENOENT')) throw outputError;
     }
@@ -248,6 +244,12 @@ async function main() {
     console.error(`Partial results and checkpoint kept. Rerun the same command to resume from ${checkpoint.current?.provider ?? 'the next provider'} page ${checkpoint.current?.nextPage ?? 0}.`);
     throw error;
   }
+}
+
+async function main() {
+  const { selected, outputPrefix, overwrite } = argumentsFrom(process.argv.slice(2));
+  console.log(`Each provider will be written to its own file based on ${outputPrefix}`);
+  for (const provider of selected) await exportProvider(provider, providerOutputPath(outputPrefix, provider), overwrite);
 }
 
 main().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
