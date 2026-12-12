@@ -166,6 +166,12 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
     await finishPollTask(taskId, result);
     return result;
   }
+  const uniqueListings = new Map<string, NormalizedJobListing>();
+  for (const listing of listings) uniqueListings.set(listing.providerJobId, listing);
+  if (uniqueListings.size !== listings.length) {
+    console.warn(`[worker] Listing poll ${board.provider}/${board.boardIdentifier}: removed ${listings.length - uniqueListings.size} duplicate provider listing(s)`);
+    listings = [...uniqueListings.values()];
+  }
   if (identityNeedsRefresh(board)) {
     const identity = await resolveAtsBoardIdentity(board.provider as 'greenhouse' | 'ashby' | 'lever', board.boardIdentifier, listings, board.employerName);
     await withTransaction(async (client) => resolveExistingBoardEmployer(client, {
@@ -250,7 +256,11 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
           OR job_listings.classification_version IS DISTINCT FROM EXCLUDED.classification_version
           OR job_listings.classification_method IS DISTINCT FROM EXCLUDED.classification_method
         RETURNING id`, [board.id, board.provider, listing.providerJobId, listing.title, listing.descriptionHtml ?? '', listing.description, listing.department ?? '', listing.team ?? '', listing.location ?? '', JSON.stringify(listing.secondaryLocations ?? []), listing.remoteMode ?? 'unknown', JSON.stringify(listing.geographicRestrictions ?? []), listing.employmentType ?? '', listing.seniority ?? '', JSON.stringify(listing.compensation ?? {}), compensation.min ?? null, compensation.max ?? null, compensation.currency ?? '', compensation.period ?? '', Boolean(compensation.estimated), listing.applicationUrl, listing.originalUrl, listing.publishedAt, listing.updatedAt, checkedAt, analysis.personalRelevance, JSON.stringify(analysis.relevanceBreakdown), JSON.stringify(analysis.locationSignals), analysis.locationFit, analysis.locationFitScore, JSON.stringify(analysis.locationFitReasons), JSON.stringify(listing.raw), listing.companyName ?? '', JSON.stringify(engineeringSpecialties), JSON.stringify(technologies), classification.jobCategory, classification.primarySpecialty, classification.version, classification.method]);
-      const listingId = result.rows[0]?.id as string | undefined ?? previous?.id as string | undefined;
+      let listingId = result.rows[0]?.id as string | undefined ?? previous?.id as string | undefined;
+      if (!listingId) {
+        const existingListing = await client.query('SELECT id FROM job_listings WHERE board_id=$1 AND provider_job_id=$2', [board.id, listing.providerJobId]);
+        listingId = existingListing.rows[0]?.id as string | undefined;
+      }
       if (!listingId) throw new Error(`Listing upsert returned no id for ${listing.providerJobId}`);
       if (result.rows[0]) changedListingIds.add(listingId);
       await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
