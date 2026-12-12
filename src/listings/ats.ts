@@ -88,9 +88,8 @@ function hasNumericCompensation(value: NormalizedCompensation): boolean {
   return value.min !== undefined || value.max !== undefined;
 }
 
-/** Extract only salary-like fragments, avoiding unrelated numbers in job descriptions. */
-export function extractCompensationFromText(value: string): NormalizedCompensation {
-  const text = stripListingHtml(value).replace(/[ \t]+/g, ' ').trim();
+function extractCompensationFromPlainText(value: string): NormalizedCompensation {
+  const text = value.replace(/[ \t]+/g, ' ').trim();
   if (!text) return {};
   const fragments = text.split(/(?<=[.!?;])\s+|\n+/).map((fragment) => fragment.trim()).filter((fragment) => {
     const salaryCue = /\b(salary|compensation|pay(?:\s+range)?|base(?:\s+pay|\s+salary)?|cash\s+range|total\s+cash|target\s+earnings?)\b/i.test(fragment);
@@ -103,6 +102,11 @@ export function extractCompensationFromText(value: string): NormalizedCompensati
     if (parsed.min !== undefined || parsed.max !== undefined) return parsed;
   }
   return {};
+}
+
+/** Extract only salary-like fragments, avoiding unrelated numbers in job descriptions. */
+export function extractCompensationFromText(value: string): NormalizedCompensation {
+  return extractCompensationFromPlainText(stripListingHtml(value));
 }
 
 export function normalizeCompensation(value: unknown): NormalizedCompensation {
@@ -144,7 +148,7 @@ export function compensationForAts(provider: AtsProvider, raw: unknown, descript
     if (hasNumericCompensation(normalized)) return normalized;
     if (!descriptive && hasCompensation(normalized)) descriptive = normalized;
   }
-  const extracted = extractCompensationFromText(description);
+  const extracted = extractCompensationFromPlainText(description);
   return hasNumericCompensation(extracted) ? extracted : descriptive ?? {};
 }
 

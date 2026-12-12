@@ -13,9 +13,18 @@ export function isAutomatedModerationMessage(post: NormalizedPost): boolean {
   return /your submission has been automatically removed/i.test(text) && (/(?:i am|i'm) a bot/i.test(text) || /contact the moderators/i.test(text) || /check the sidebar/i.test(text));
 }
 
+const termPatternCache = new Map<string, RegExp | null>();
 function containsTerm(text: string, term: string): boolean {
-  const escaped = term.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  return escaped.length > 0 && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text);
+  const key = term.trim();
+  if (!key) return false;
+  let pattern = termPatternCache.get(key);
+  if (pattern === undefined && !termPatternCache.has(key)) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu');
+    if (termPatternCache.size >= 2_048) termPatternCache.clear();
+    termPatternCache.set(key, pattern);
+  }
+  return pattern instanceof RegExp && pattern.test(text);
 }
 export function matchingTerms(text: string, terms: string[]): string[] { return terms.filter((term) => containsTerm(text, term)); }
 function ruleMatches(text: string, rule: DetectionRule): boolean { try { return rule.match_type === 'regex' ? new RegExp(rule.pattern, 'iu').test(text) : containsTerm(text, rule.pattern); } catch { return false; } }
@@ -77,15 +86,16 @@ const locationCatalog: Array<[string, string[]]> = [
   ['New York', ['new york']], ['San Francisco', ['san francisco']], ['Seattle', ['seattle']], ['Los Angeles', ['los angeles']], ['Boston', ['boston']], ['Toronto', ['toronto']], ['Vancouver', ['vancouver']], ['London', ['london']], ['Berlin', ['berlin']], ['Munich', ['munich']], ['Paris', ['paris']], ['Amsterdam', ['amsterdam']], ['Dublin', ['dublin']], ['Singapore', ['singapore']], ['Taipei', ['taipei']]
 ];
 const countryLabels = new Set(['United States', 'Canada', 'Mexico', 'United Kingdom', 'Ireland', 'Germany', 'France', 'Netherlands', 'Spain', 'Portugal', 'Switzerland', 'Poland', 'Austria', 'Belgium', 'Denmark', 'Finland', 'Greece', 'Iceland', 'Italy', 'Norway', 'Romania', 'Sweden', 'Czech Republic', 'Hungary', 'Ukraine', 'Taiwan', 'Japan', 'South Korea', 'Singapore', 'Hong Kong', 'India', 'China', 'Philippines', 'Vietnam', 'Thailand', 'Malaysia', 'Indonesia', 'Pakistan', 'Bangladesh', 'Australia', 'New Zealand', 'Israel', 'United Arab Emirates', 'Saudi Arabia', 'South Africa', 'Nigeria', 'Brazil', 'Argentina', 'Chile', 'Colombia']);
+const compiledLocationCatalog = locationCatalog.map(([canonical, aliases]) => ({
+  canonical,
+  pattern: new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${aliases.map((alias) => alias.replace(/[.*+?^${}()|[\\]\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s+')).join('|')})(?=$|[^\\p{L}\\p{N}])`, 'iu')
+}));
 
 export function extractLocationSignals(text: string): LocationSignals {
   const locations = new Set<string>();
   const evidence: string[] = [];
   const addEvidence = (pattern: RegExp) => { for (const match of text.matchAll(pattern)) { const value = match[0].replace(/\s+/g, ' ').trim(); if (value && !evidence.includes(value)) evidence.push(value); } };
-  for (const [canonical, aliases] of locationCatalog) {
-    const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${aliases.map((alias) => alias.replace(/[.*+?^${}()|[\\]\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s+')).join('|')})(?=$|[^\\p{L}\\p{N}])`, 'iu');
-    if (pattern.test(text)) locations.add(canonical);
-  }
+  for (const { canonical, pattern } of compiledLocationCatalog) if (pattern.test(text)) locations.add(canonical);
   if (/\b(?:us|u\.s\.)\s+(?:only|based|residents?|time(?:zone| zones?)?)\b/i.test(text)) locations.add('United States');
   const globalPattern = /\b(?:remote\s+)?(?:worldwide|global(?:ly)?|anywhere(?: in the world)?|work from anywhere|open to all countries)\b/gi;
   const locationPhrase = /\b(?:remote|based|located|residing|residents?|work(?:ing)?)\s+(?:in|from|within|[-:])\s+[\w'. -]{2,48}/gi;
