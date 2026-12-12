@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx src/index.ts",
     "dev:worker": "tsx src/worker-entry.ts",
+    "discover:boards": "tsx src/listings/export-archive-boards.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "start:web": "node dist/server-entry.js",

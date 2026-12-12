@@ -1,0 +1,163 @@
+import { createWriteStream } from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { once } from 'node:events';
+
+type Provider = 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal';
+type Board = { provider: Provider; board_identifier: string; board_url: string; employer_name: string; source_url: string };
+
+const providers: Provider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal'];
+const domains: Record<Provider, string[]> = {
+  greenhouse: ['boards.greenhouse.io', 'job-boards.greenhouse.io'], ashby: ['jobs.ashbyhq.com'], lever: ['jobs.lever.co'],
+  workday: ['myworkdayjobs.com'], workable: ['apply.workable.com'], jazzhr: ['applytojob.com'],
+  successfactors: ['successfactors.com'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
+};
+const junk = new Set(['api', 'static', 'assets', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
+const userAgent = 'hiring-signal-local-board-export/0.1';
+
+function boardFromUrl(value: string): Board | null {
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  const host = url.hostname.toLowerCase();
+  let provider: Provider | undefined;
+  let identifier = '';
+  let boardUrl = '';
+  if (host.endsWith('.myworkdayjobs.com')) {
+    provider = 'workday';
+    const parts = url.pathname.split('/').filter(Boolean);
+    const cxs = parts.indexOf('cxs');
+    if (cxs >= 0 && parts[cxs + 1] && parts[cxs + 2]) {
+      identifier = `${host}|${parts[cxs + 1]}|${parts[cxs + 2]}`;
+      boardUrl = value;
+    } else {
+      const locale = parts.findIndex((part) => /^en[-_]\w+$/i.test(part));
+      const tenant = host.slice(0, -'.myworkdayjobs.com'.length).split('.')[0];
+      if (!tenant || locale < 0 || !parts[locale + 1]) return null;
+      identifier = `${host}|${tenant}|${parts[locale + 1]}`;
+      boardUrl = `${url.origin}/${parts[locale]}/${parts[locale + 1]}`;
+    }
+  } else if (host.endsWith('.bamboohr.com')) {
+    provider = 'bamboohr'; identifier = host.split('.')[0]; boardUrl = `https://${host}/careers`;
+  } else if (host.endsWith('.applytojob.com')) {
+    provider = 'jazzhr'; identifier = host; boardUrl = `https://${host}/apply`;
+  } else if (host.endsWith('.zohorecruit.com')) {
+    provider = 'zoho_recruit'; identifier = host; boardUrl = `https://${host}/jobs/Careers`;
+  } else if (host === 'apply.workable.com') {
+    provider = 'workable'; identifier = url.pathname.split('/').filter(Boolean)[0] ?? ''; boardUrl = `https://apply.workable.com/${identifier}`;
+  } else if (host === 'careers-page.com') {
+    provider = 'manatal'; identifier = url.pathname.split('/').filter(Boolean)[0] ?? ''; boardUrl = `https://careers-page.com/${identifier}`;
+  } else {
+    provider = Object.entries(domains).find(([, hosts]) => hosts.some((domain) => host === domain || host.endsWith(`.${domain}`)))?.[0] as Provider | undefined;
+    if (!provider) return null;
+    const slug = decodeURIComponent(url.pathname.replace(/^\/+/, '').split('/')[0] ?? '').trim();
+    if (!slug || junk.has(slug.toLowerCase()) || !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}$/.test(slug)) return null;
+    identifier = provider === 'successfactors' ? url.origin : slug;
+    boardUrl = provider === 'successfactors' ? url.origin : `https://${host}/${encodeURIComponent(slug)}`;
+  }
+  if (!provider || !identifier || identifier.length > 300) return null;
+  if (provider === 'ashby' && identifier.toLowerCase().startsWith('root.')) return null;
+  return { provider, board_identifier: identifier, board_url: boardUrl, employer_name: identifier, source_url: value };
+}
+
+async function getText(url: string): Promise<string> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain' }, signal: AbortSignal.timeout(90_000) });
+      const body = await response.text();
+      if (response.status >= 500 || response.status === 429) throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+      return body;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 4) {
+        const delay = Math.min(30_000, 1_000 * 2 ** (attempt - 1));
+        console.warn(`Request attempt ${attempt}/4 failed; retrying in ${delay / 1000}s: ${error instanceof Error ? error.message : String(error)}`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+async function* jsonLines(response: Response): AsyncGenerator<string> {
+  if (!response.body) return;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    pending += decoder.decode(value, { stream: !done });
+    const lines = pending.split('\n'); pending = lines.pop() ?? '';
+    for (const line of lines) if (line.trim()) yield line;
+    if (done) break;
+  }
+  if (pending.trim()) yield pending;
+}
+
+function argumentsFrom(argv: string[]) {
+  const values = new Map(argv.filter((arg) => arg.startsWith('--')).map((arg) => {
+    const [key, ...rest] = arg.slice(2).split('='); return [key, rest.join('=')];
+  }));
+  const selected = (values.get('providers') || providers.join(',')).split(',').map((value) => value.trim().toLowerCase()).filter((value): value is Provider => providers.includes(value as Provider));
+  if (!selected.length) throw new Error(`Select providers with --providers=${providers.slice(0, 3).join(',')},...`);
+  return { selected: [...new Set(selected)], output: path.resolve(values.get('output') || 'ats-boards.jsonl') };
+}
+
+async function main() {
+  const { selected, output } = argumentsFrom(process.argv.slice(2));
+  const tempOutput = `${output}.partial`;
+  await rm(tempOutput, { force: true });
+  const writer = createWriteStream(tempOutput, { encoding: 'utf8' });
+  const found = new Map<string, Board>();
+  let pageCount = 0;
+  try {
+    const collections = JSON.parse(await getText('https://index.commoncrawl.org/collinfo.json')) as Array<{ 'cdx-api'?: string }>;
+    const endpoint = collections[0]?.['cdx-api'];
+    if (!endpoint) throw new Error('Common Crawl did not return an index API URL.');
+    console.log(`Using latest Common Crawl index: ${endpoint}`);
+    for (const provider of selected) {
+      for (const domain of domains[provider]) {
+        let page = 0;
+        let priorPageHash = '';
+        console.log(`Scanning ${provider} · ${domain}`);
+        while (page < 20_000) {
+          const query = new URLSearchParams({ url: domain, matchType: 'domain', output: 'json', fl: 'url', pageSize: '1', page: String(page) });
+          const response = await fetch(`${endpoint}?${query}`, { headers: { 'User-Agent': userAgent, Accept: 'application/json,text/plain' }, signal: AbortSignal.timeout(90_000) });
+          if (!response.ok) throw new Error(`Common Crawl ${provider}/${domain} page ${page} returned HTTP ${response.status}: ${(await response.text()).slice(0, 180)}`);
+          const pageLines: string[] = [];
+          for await (const line of jsonLines(response)) pageLines.push(line);
+          if (!pageLines.length) { console.log(`Exhausted ${provider} · ${domain} after ${page} page(s)`); break; }
+          const pageHash = pageLines.join('\n');
+          if (pageHash === priorPageHash) throw new Error(`Common Crawl repeated page ${page}; stopping rather than exporting a partial scan.`);
+          priorPageHash = pageHash;
+          let added = 0;
+          for (const line of pageLines) {
+            pageCount += 1;
+            let url = '';
+            try { url = (JSON.parse(line) as { url?: string }).url ?? ''; } catch { continue; }
+            const board = url ? boardFromUrl(url) : null;
+            if (!board || board.provider !== provider) continue;
+            const key = `${board.provider}:${board.board_identifier.toLowerCase()}`;
+            if (!found.has(key)) { found.set(key, board); added += 1; }
+          }
+          console.log(`Page ${page + 1}: ${pageLines.length} index rows, ${added} new boards, ${found.size} unique total`);
+          page += 1;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          if (page === 20_000) throw new Error(`Reached the safety limit of 20,000 pages for ${domain}.`);
+        }
+      }
+    }
+    for (const board of found.values()) {
+      if (!writer.write(`${JSON.stringify(board)}\n`)) await once(writer, 'drain');
+    }
+    writer.end(); await once(writer, 'finish');
+    await rename(tempOutput, output);
+    console.log(`Wrote ${found.size} unique ATS boards from ${pageCount.toLocaleString()} index rows to ${output}`);
+  } catch (error) {
+    writer.destroy(); await rm(tempOutput, { force: true });
+    throw error;
+  }
+}
+
+main().catch((error) => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
