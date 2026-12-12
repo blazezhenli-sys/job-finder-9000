@@ -273,7 +273,17 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     // showNumPages is a special CDX response: do not include output/fl/collapse
     // fields, or the server returns normal rows instead of the page count.
     const pageCountQuery = `url=${encodeURIComponent(domain)}&matchType=domain&pageSize=1${from}&showNumPages=true`;
-    const pageCountResponse = await request(`https://web.archive.org/cdx/search/cdx?${pageCountQuery}`, {}, 3);
+    const pageCountUrl = `https://web.archive.org/cdx/search/cdx?${pageCountQuery}`;
+    const countStartedAt = Date.now();
+    console.warn(`[worker] ATS discovery ${jobId}: BEGIN Internet Archive page-count request (${domain})`);
+    const countHeartbeat = setInterval(() => console.warn(`[worker] ATS discovery ${jobId}: Internet Archive page-count request still in flight (${domain}; ${Math.round((Date.now() - countStartedAt) / 1000)}s)`), 15_000);
+    let pageCountResponse: Awaited<ReturnType<typeof request>>;
+    try {
+      pageCountResponse = await request(pageCountUrl, {}, 3);
+    } finally {
+      clearInterval(countHeartbeat);
+    }
+    console.warn(`[worker] ATS discovery ${jobId}: END Internet Archive page-count request (${domain}); HTTP ${pageCountResponse.status}; ${Date.now() - countStartedAt}ms`);
     if (pageCountResponse.status < 200 || pageCountResponse.status >= 300) {
       throw new Error(`Internet Archive page count returned HTTP ${pageCountResponse.status} for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     }
@@ -345,7 +355,16 @@ async function commonCrawlCandidates(provider: DiscoveryProvider, jobId: string)
   const cdx = collections[0]?.['cdx-api']; if (!cdx) return [];
   for (const domain of domains[provider]) {
     const baseQuery = `url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url&pageSize=1`;
-    const pageCountResponse = await request(`${cdx}?${baseQuery}&showNumPages=true`, {}, 3);
+    const countStartedAt = Date.now();
+    console.warn(`[worker] ATS discovery ${jobId}: BEGIN Common Crawl page-count request (${provider}; ${domain})`);
+    const countHeartbeat = setInterval(() => console.warn(`[worker] ATS discovery ${jobId}: Common Crawl page-count request still in flight (${provider}; ${domain}; ${Math.round((Date.now() - countStartedAt) / 1000)}s)`), 15_000);
+    let pageCountResponse: Awaited<ReturnType<typeof request>>;
+    try {
+      pageCountResponse = await request(`${cdx}?${baseQuery}&showNumPages=true`, {}, 3);
+    } finally {
+      clearInterval(countHeartbeat);
+    }
+    console.warn(`[worker] ATS discovery ${jobId}: END Common Crawl page-count request (${provider}; ${domain}); HTTP ${pageCountResponse.status}; ${Date.now() - countStartedAt}ms`);
     if (pageCountResponse.status < 200 || pageCountResponse.status >= 300) {
       throw new Error(`Common Crawl page count returned HTTP ${pageCountResponse.status} for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     }
