@@ -159,6 +159,10 @@ async function validateCandidate(row: { id: string; provider: DiscoveryProvider;
   try { await fetchAtsBoard(row.provider, row.board_identifier); }
   catch (error) { errorMessage = error instanceof Error ? error.message : String(error); status = Number(errorMessage.match(/HTTP (\d{3})/)?.[1] ?? 0); }
   const valid = status >= 200 && status < 300;
+  if (!valid) {
+    const retryAt = status === 404 ? 'not retrying (board not found)' : 'retrying in 1 hour';
+    console.warn(`[worker] ATS board validation ${status === 404 ? 'rejected' : 'deferred'} (${row.provider}/${row.board_identifier}; HTTP ${status}; ${retryAt}): ${(errorMessage || 'Board returned no successful response').slice(0, 300)}`);
+  }
   await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2,
     status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=404 THEN 'rejected' ELSE 'candidate' END,
     next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN now() ELSE now() + interval '1 hour' END,
