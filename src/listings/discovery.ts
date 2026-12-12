@@ -281,6 +281,7 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
     console.warn(`[worker] ATS discovery ${jobId}: Internet Archive ${provider} ${domain}: ${pageCount} pages to scan`);
     let page = 0;
     while (page < pageCount) {
+      let pageRows = 0;
       const endpoint = `https://web.archive.org/cdx/search/cdx?${query}&page=${page}`;
       const state = { depth: 0, inString: false, escaped: false, row: undefined as string | undefined };
       let pending: Candidate[] = [];
