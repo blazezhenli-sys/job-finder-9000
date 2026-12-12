@@ -326,18 +326,48 @@ async function archiveCandidates(provider: DiscoveryProvider, mode: DiscoveryMod
   return [...seen.values()];
 }
 
-async function commonCrawlCandidates(provider: DiscoveryProvider) {
+async function commonCrawlCandidates(provider: DiscoveryProvider, jobId: string) {
   const seen = new Map<string, Candidate>();
   const collectionsResponse = await request('https://index.commoncrawl.org/collinfo.json', {}, 3);
+  if (collectionsResponse.status < 200 || collectionsResponse.status >= 300) throw new Error(`Common Crawl collections returned HTTP ${collectionsResponse.status}`);
   const collections = JSON.parse(collectionsResponse.body) as Array<{ 'cdx-api': string }>;
   const cdx = collections[0]?.['cdx-api']; if (!cdx) return [];
   for (const domain of domains[provider]) {
-    for (let page = 0; page < 20; page += 1) {
-      const response = await request(`${cdx}?url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url&page=${page}`, {}, 3);
-      if (!response.body.trim()) break;
-      for (const line of response.body.split('\n')) { if (!line.trim()) continue; try { addUrl(seen, provider, (JSON.parse(line) as { url?: string }).url ?? '', 'common_crawl_cdx', { domain }); } catch { /* ignore malformed index rows */ } }
-      if (page) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const baseQuery = `url=${encodeURIComponent(`${domain}/*`)}&output=json&fl=url`;
+    const pageCountResponse = await request(`${cdx}?${baseQuery}&showNumPages=true`, {}, 3);
+    if (pageCountResponse.status < 200 || pageCountResponse.status >= 300) {
+      throw new Error(`Common Crawl page count returned HTTP ${pageCountResponse.status} for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
     }
+    const pageCount = Number(pageCountResponse.body.trim());
+    if (!Number.isSafeInteger(pageCount) || pageCount < 0) throw new Error(`Common Crawl returned an invalid page count for ${domain}: ${pageCountResponse.body.slice(0, 200)}`);
+    console.warn(`[worker] ATS discovery ${jobId}: Common Crawl ${provider} ${domain}: ${pageCount} pages to scan`);
+    for (let page = 0; page < pageCount; page += 1) {
+      const pageStartedAt = Date.now();
+      console.warn(`[worker] ATS discovery ${jobId}: BEGIN Common Crawl ${provider} ${domain} page ${page + 1}/${pageCount}`);
+      const response = await request(`${cdx}?${baseQuery}&page=${page}`, {}, 3);
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`Common Crawl page ${page + 1}/${pageCount} returned HTTP ${response.status} for ${domain}: ${response.body.slice(0, 200)}`);
+      }
+      if (!response.body.trim()) {
+        throw new Error(`Common Crawl page ${page + 1}/${pageCount} was unexpectedly empty for ${domain}`);
+      }
+      let rows = 0;
+      for (const line of response.body.split('\n')) {
+        if (!line.trim()) continue;
+        let value = '';
+        try {
+          value = (JSON.parse(line) as { url?: string }).url ?? '';
+        } catch { /* ignore malformed index rows */ }
+        if (!value) continue;
+        const before = seen.size;
+        addUrl(seen, provider, value, 'common_crawl_cdx', { domain, page, collection: cdx });
+        if (seen.size > before) await upsertCandidate(seen.get(`${provider}:${extractAtsBoardFromUrl(value)?.identifier.toLowerCase()}`)!, jobId);
+        rows += 1;
+      }
+      console.warn(`[worker] ATS discovery ${jobId}: END Common Crawl ${provider} ${domain} page ${page + 1}/${pageCount}; ${Date.now() - pageStartedAt}ms; ${rows} rows; ${seen.size} candidates`);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    console.warn(`[worker] ATS discovery ${jobId}: Common Crawl exhausted ${provider} ${domain}; ${pageCount} pages; ${seen.size} candidates`);
   }
   return [...seen.values()];
 }
@@ -418,6 +448,7 @@ async function runDiscoveryJob(jobId: string) {
   await updateJob(jobId, { status: 'running', started_at: job.started_at ?? new Date() });
   const selected = (job.providers as string[]).filter((value): value is DiscoveryProvider => providers.includes(value as DiscoveryProvider));
   const cursor = (job.cursor ?? {}) as { collected?: string[]; postsExtracted?: boolean; currentProvider?: DiscoveryProvider; phase?: string; validationProcessed?: number; validationTotal?: number };
+  if (cursor.collected?.length) console.warn(`[worker] ATS discovery ${jobId}: resuming; already collected ${cursor.collected.join(', ')}`);
   try {
     let recentSince: Date | undefined;
     if (job.mode === 'recent') {
@@ -427,7 +458,10 @@ async function runDiscoveryJob(jobId: string) {
     if (!cursor.postsExtracted) { cursor.phase = 'extracting_posts'; await updateJob(jobId, { cursor: JSON.stringify(cursor) }); await extractExistingOpportunityUrls(jobId, recentSince); cursor.postsExtracted = true; await updateJob(jobId, { cursor: JSON.stringify(cursor) }); }
     let collectionError: string | undefined;
     for (const provider of selected) {
-      if (cursor.collected?.includes(provider)) continue;
+      if (cursor.collected?.includes(provider)) {
+        console.warn(`[worker] ATS discovery ${jobId}: skipping ${provider}; already recorded in cursor.collected`);
+        continue;
+      }
       cursor.currentProvider = provider;
       cursor.phase = 'collecting_archive';
       await updateJob(jobId, { cursor: JSON.stringify(cursor) });
@@ -442,7 +476,7 @@ async function runDiscoveryJob(jobId: string) {
       } catch (error) {
         console.warn(`[worker] ATS discovery ${jobId}: Internet Archive failed for ${provider}; trying Common Crawl (${error instanceof Error ? error.message : String(error)})`);
         try {
-          candidates = await commonCrawlCandidates(provider);
+          candidates = await commonCrawlCandidates(provider, jobId);
         } catch (fallbackError) {
           collectionError = `${provider}: ${fallbackError instanceof Error ? fallbackError.message : error instanceof Error ? error.message : String(error)}`;
           console.error(`[worker] ATS discovery ${jobId}: Common Crawl failed for ${provider} (${collectionError})`);
@@ -451,9 +485,10 @@ async function runDiscoveryJob(jobId: string) {
         if (!candidates.length) { collectionError = `${provider}: ${error instanceof Error ? error.message : String(error)}`; break; }
       }
       if (!streamed) for (const candidate of candidates) await upsertCandidate(candidate, jobId);
-      cursor.collected = [...(cursor.collected ?? []), provider]; delete cursor.currentProvider; await updateJob(jobId, { cursor: JSON.stringify(cursor), request_count: Number(job.request_count) + candidates.length });
-      await refreshJobCounts(jobId);
+      cursor.collected = [...(cursor.collected ?? []), provider]; delete cursor.currentProvider;
+      await updateJob(jobId, { cursor: JSON.stringify(cursor), request_count: Number(job.request_count) + candidates.length });
       console.warn(`[worker] ATS discovery ${jobId}: collected ${provider} (${candidates.length} candidate boards)`);
+      await refreshJobCounts(jobId);
     }
     await pool.query(`UPDATE listing_discovery_candidates SET discovery_job_id=$1 WHERE discovery_job_id IS NULL AND status='candidate'`, [jobId]);
     const candidates = await pool.query(`SELECT id, provider, board_identifier, board_url, employer_name, discovery_source, validation_attempts FROM listing_discovery_candidates WHERE discovery_job_id=$1 AND status='candidate' AND next_validation_at <= now() ORDER BY created_at LIMIT 200`, [jobId]);
@@ -483,7 +518,9 @@ async function runDiscoveryJob(jobId: string) {
     else { cursor.phase = collectionError ? 'waiting_retry' : 'waiting_validation'; await updateJob(jobId, { status: 'queued', error_count: errors, last_error: collectionError ?? null, cursor: JSON.stringify(cursor) }); scheduleDiscoveryRetry(); }
     events.emit('listing-discovery', { jobId, status: remaining.rows[0].count === 0 && !collectionError ? 'completed' : 'queued' });
   } catch (error) {
-    await updateJob(jobId, { status: 'failed', last_error: error instanceof Error ? error.message : String(error), error_count: Number(job.error_count) + 1 });
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[worker] ATS discovery ${jobId} failed: ${message}`);
+    await updateJob(jobId, { status: 'failed', last_error: message, error_count: Number(job.error_count) + 1 });
     events.emit('listing-discovery', { jobId, status: 'failed' });
   }
 }
