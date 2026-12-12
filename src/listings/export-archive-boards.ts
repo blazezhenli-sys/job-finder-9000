@@ -151,7 +151,12 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
   const tempOutput = `${output}.partial`;
   const checkpointFile = `${output}.checkpoint.json`;
   const found = new Map<string, Board>();
+  const rejectedSamples: string[] = [];
   let checkpoint: Checkpoint;
+  if (overwrite) {
+    await rm(checkpointFile, { force: true });
+    await rm(tempOutput, { force: true });
+  }
   try {
     checkpoint = JSON.parse(await readFile(checkpointFile, 'utf8')) as Checkpoint;
     if (checkpoint.selected.length !== 1 || checkpoint.selected[0] !== provider) throw new Error(`Checkpoint for ${output} belongs to ${checkpoint.selected.join(', ')}; keeping its files unchanged.`);
@@ -205,7 +210,7 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
             pageLines = [];
           }
           if (!pageLines.length) {
-            console.log(`Exhausted ${provider} · ${domain} after ${page} page(s)`);
+            console.log(`Common Crawl index exhausted for ${provider} · ${domain} after ${page} page(s)`);
             checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
             await saveCheckpoint(checkpointFile, checkpoint);
             break;
@@ -217,9 +222,12 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
           for (const line of pageLines) {
             checkpoint.scannedRows += 1;
             let url = '';
-            try { url = (JSON.parse(line) as { url?: string }).url ?? ''; } catch { continue; }
+            try { url = (JSON.parse(line) as { url?: string }).url ?? ''; } catch { if (rejectedSamples.length < 8) rejectedSamples.push(`Unparseable index row: ${line.slice(0, 240)}`); continue; }
             const board = url ? boardFromUrl(url) : null;
-            if (!board || board.provider !== provider) continue;
+            if (!board || board.provider !== provider) {
+              if (url && rejectedSamples.length < 8) rejectedSamples.push(url);
+              continue;
+            }
             const key = `${board.provider}:${board.board_identifier.toLowerCase()}`;
             if (!found.has(key)) {
               found.set(key, board); added += 1;
@@ -227,6 +235,7 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
             }
           }
           console.log(`Page ${page + 1}: ${pageLines.length} index rows, ${added} new boards, ${found.size} unique total`);
+          if (found.size === 0 && rejectedSamples.length) console.log(`No ${provider} boards recognized yet; sample index URLs: ${rejectedSamples.slice(-3).join(' | ')}`);
           page += 1;
           checkpoint.current = { provider, domain, nextPage: page, lastPageHash: pageHash };
           await saveCheckpoint(checkpointFile, checkpoint);
@@ -236,6 +245,9 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
       }
     }
     writer.end(); await once(writer, 'finish');
+    if (checkpoint.scannedRows > 0 && found.size === 0) {
+      throw new Error(`Scanned ${checkpoint.scannedRows} index rows for ${provider} but found no recognizable boards. Sample URLs: ${rejectedSamples.join(' | ') || '(none returned)'}`);
+    }
     await rename(tempOutput, output);
     await rm(checkpointFile, { force: true });
     console.log(`Wrote ${found.size} unique ATS boards from ${checkpoint.scannedRows.toLocaleString()} index rows to ${output}`);
