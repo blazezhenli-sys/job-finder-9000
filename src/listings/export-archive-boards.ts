@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { once } from 'node:events';
 
@@ -117,7 +117,7 @@ function argumentsFrom(argv: string[]) {
   }));
   const selected = (values.get('providers') || providers.join(',')).split(',').map((value) => value.trim().toLowerCase()).filter((value): value is Provider => providers.includes(value as Provider));
   if (!selected.length) throw new Error(`Select providers with --providers=${providers.slice(0, 3).join(',')},...`);
-  return { selected: [...new Set(selected)], output: path.resolve(values.get('output') || 'ats-boards.jsonl') };
+  return { selected: [...new Set(selected)], output: path.resolve(values.get('output') || 'ats-boards.jsonl'), overwrite: values.has('overwrite') };
 }
 
 type Checkpoint = { endpoint: string; selected: Provider[]; completedDomains: string[]; current?: { provider: Provider; domain: string; nextPage: number; lastPageHash?: string }; scannedRows: number };
@@ -142,7 +142,7 @@ function isPageExhaustion(error: unknown, requestedPage: number) {
 }
 
 async function main() {
-  const { selected, output } = argumentsFrom(process.argv.slice(2));
+  const { selected, output, overwrite } = argumentsFrom(process.argv.slice(2));
   const tempOutput = `${output}.partial`;
   const checkpointFile = `${output}.checkpoint.json`;
   const found = new Map<string, Board>();
@@ -171,6 +171,12 @@ async function main() {
     console.log(`Resuming ${found.size} boards from the checkpoint for ${checkpoint.endpoint}`);
   } catch (error) {
     if (error instanceof Error && !('code' in error && error.code === 'ENOENT')) throw error;
+    try {
+      await access(output);
+      if (!overwrite) throw new Error(`Output file already exists: ${output}. Choose a new --output path, or pass --overwrite to replace it after the new scan completes.`);
+    } catch (outputError) {
+      if (outputError instanceof Error && !('code' in outputError && outputError.code === 'ENOENT')) throw outputError;
+    }
     const collections = JSON.parse(await getText('https://index.commoncrawl.org/collinfo.json')) as Array<{ 'cdx-api'?: string }>;
     const endpoint = collections[0]?.['cdx-api'];
     if (!endpoint) throw new Error('Common Crawl did not return an index API URL.');
