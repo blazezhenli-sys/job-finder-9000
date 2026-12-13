@@ -324,7 +324,27 @@ export class AdzunaAdapter implements AtsAdapter {
   }
 }
 
-export function adapterFor(provider: AtsProvider): AtsAdapter { return provider === 'greenhouse' ? new GreenhouseAdapter() : provider === 'ashby' ? new AshbyAdapter() : provider === 'lever' ? new LeverAdapter() : provider === 'remotive' ? new RemotiveAdapter() : provider === 'adzuna' ? new AdzunaAdapter() : new AdditionalAdapter(provider); }
+function xmlText(value: string): string { return value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim(); }
+export class LinkedInAdapter implements AtsAdapter {
+  readonly provider = 'linkedin' as const;
+  async fetch(board: Pick<JobBoard, 'boardIdentifier'>) {
+    const query = JSON.parse(board.boardIdentifier) as { keywords: string; jobTypes?: string; experienceLevels?: string; routeParams?: string };
+    const route = `/linkedin/jobs/${query.jobTypes || 'all'}/${query.experienceLevels || 'all'}/${encodeURIComponent(query.keywords)}${query.routeParams ? `/${query.routeParams}` : ''}`;
+    const base = config.rsshubBaseUrl;
+    const response = await fetch(`${base}${route}`, { signal: AbortSignal.timeout(60_000) });
+    if (!response.ok) throw new Error(`RSSHub LinkedIn route returned HTTP ${response.status}`);
+    const xml = await response.text();
+    return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([_, item]) => {
+      const field = (name: string) => xmlText(item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)<\\/${name}>`, 'i'))?.[1] || '');
+      const link = field('link'); const title = field('title'); const description = field('description');
+      const dateValue = field('pubDate'); const publishedAt = dateValue ? new Date(dateValue) : null;
+      const companyName = title.match(/^(.*?) is hiring /)?.[1] || '';
+      return { providerJobId: link.match(/-(\d+)\/?$/)?.[1] || link, companyName, title: title.replace(/^.*? is hiring /, ''), description, location: description.match(/Location: (.*?)\s*$/)?.[1] || '', remoteMode: workMode(description), applicationUrl: link, originalUrl: link, publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, updatedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, raw: { title, description, link } };
+    }).filter((job) => job.title && job.providerJobId);
+  }
+}
+
+export function adapterFor(provider: AtsProvider): AtsAdapter { return provider === 'greenhouse' ? new GreenhouseAdapter() : provider === 'ashby' ? new AshbyAdapter() : provider === 'lever' ? new LeverAdapter() : provider === 'remotive' ? new RemotiveAdapter() : provider === 'adzuna' ? new AdzunaAdapter() : provider === 'linkedin' ? new LinkedInAdapter() : new AdditionalAdapter(provider); }
 
 /** Fetch a board through the same provider-specific GET path used by polling. */
 export async function fetchAtsBoard(provider: AtsProvider, boardIdentifier: string): Promise<NormalizedJobListing[]> {

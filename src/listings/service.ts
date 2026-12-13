@@ -43,7 +43,7 @@ async function boardRows(): Promise<JobBoard[]> {
 }
 
 function identityNeedsRefresh(board: JobBoard): boolean {
-  if (board.provider === 'remotive' || board.provider === 'adzuna') return false;
+  if (board.provider === 'remotive' || board.provider === 'adzuna' || board.provider === 'linkedin') return false;
   if (board.identityDomain && normalizeCompanyDomain(board.identityDomain)) return false;
   // A stored vendor/ATS host is not a usable company identity. Re-resolve it
   // immediately instead of waiting for the normal seven-day refresh window.

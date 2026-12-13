@@ -255,7 +255,7 @@ app.get('/api/opportunities/:id', async (request, reply) => {
   return result.rows[0];
 });
 
-const atsProviders: AtsProvider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal', 'remotive', 'adzuna'];
+const atsProviders: AtsProvider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'workable', 'jazzhr', 'successfactors', 'bamboohr', 'zoho_recruit', 'manatal', 'remotive', 'adzuna', 'linkedin'];
 const listingStatuses: JobListingStatus[] = ['new', 'saved', 'dismissed', 'applied'];
 function provider(value: unknown): value is AtsProvider { return typeof value === 'string' && atsProviders.includes(value as AtsProvider); }
 function boardIdentifier(value: unknown, providerName: AtsProvider): string {
@@ -561,30 +561,39 @@ app.get('/api/company-social-tasks', async (request) => {
 });
 
 app.post('/api/job-boards', async (request, reply) => {
-  const body = request.body as { employerName?: string; companyWebsite?: string; provider?: string; boardIdentifier?: string; boardUrl?: string; discoverySource?: string; pollingIntervalSeconds?: number };
+  const body = request.body as { employerName?: string; companyWebsite?: string; provider?: string; boardIdentifier?: string; boardUrl?: string; discoverySource?: string; pollingIntervalSeconds?: number; linkedinQuery?: { keywords?: string; jobTypes?: string; experienceLevels?: string; routeParams?: string } };
   if (!provider(body.provider) || !body.employerName?.trim()) return reply.code(400).send({ error: 'provider and employerName are required' });
-  const identifier = boardIdentifier(body.boardIdentifier || body.boardUrl, body.provider);
+  const linkedinQuery = body.provider === 'linkedin' ? body.linkedinQuery : undefined;
+  if (body.provider === 'linkedin' && !linkedinQuery?.keywords?.trim()) return reply.code(400).send({ error: 'LinkedIn searches require keywords' });
+  const identifier = body.provider === 'linkedin' ? JSON.stringify({ keywords: linkedinQuery!.keywords!.trim(), jobTypes: linkedinQuery!.jobTypes || 'all', experienceLevels: linkedinQuery!.experienceLevels || 'all', routeParams: linkedinQuery!.routeParams || '' }) : boardIdentifier(body.boardIdentifier || body.boardUrl, body.provider);
   if (!identifier) return reply.code(400).send({ error: 'boardIdentifier or boardUrl is required' });
   const employerName = body.employerName.trim();
   const board = await withTransaction(async (client) => {
     const companyWebsite = body.companyWebsite?.trim() ?? '';
     const employer = await client.query(`INSERT INTO employers (name, website, identity_domain, identity_name_source, identity_domain_source) VALUES ($1,$2,$3,'manual',CASE WHEN $3='' THEN 'legacy' ELSE 'manual' END) ON CONFLICT (name, website) DO UPDATE SET updated_at=now() RETURNING id`, [employerName, companyWebsite, normalizeCompanyDomain(companyWebsite)]);
   const workdayParts = body.provider === 'workday' ? identifier.split('|') : [];
-  const host = body.provider === 'greenhouse' ? 'boards.greenhouse.io' : body.provider === 'ashby' ? 'jobs.ashbyhq.com' : body.provider === 'lever' ? 'jobs.lever.co' : body.provider === 'workday' ? workdayParts[0] : body.provider === 'workable' ? `apply.workable.com/${identifier}` : body.provider === 'jazzhr' ? identifier : body.provider === 'successfactors' ? identifier.replace(/^https?:\/\//, '') : body.provider === 'bamboohr' ? `${identifier}.bamboohr.com/careers` : body.provider === 'zoho_recruit' ? `${identifier}/jobs/Careers` : body.provider === 'manatal' ? `careers-page.com/${identifier}` : body.provider === 'remotive' ? 'remotive.com/remote-jobs' : 'adzuna.com';
+  const host = body.provider === 'linkedin' ? 'linkedin.com/jobs/search' : body.provider === 'greenhouse' ? 'boards.greenhouse.io' : body.provider === 'ashby' ? 'jobs.ashbyhq.com' : body.provider === 'lever' ? 'jobs.lever.co' : body.provider === 'workday' ? workdayParts[0] : body.provider === 'workable' ? `apply.workable.com/${identifier}` : body.provider === 'jazzhr' ? identifier : body.provider === 'successfactors' ? identifier.replace(/^https?:\/\//, '') : body.provider === 'bamboohr' ? `${identifier}.bamboohr.com/careers` : body.provider === 'zoho_recruit' ? `${identifier}/jobs/Careers` : body.provider === 'manatal' ? `careers-page.com/${identifier}` : body.provider === 'remotive' ? 'remotive.com/remote-jobs' : 'adzuna.com';
   const defaultBoardUrl = body.provider === 'workday' && workdayParts.length === 3
     ? `https://${workdayParts[0]}/en-US/${encodeURIComponent(workdayParts[2])}`
-    : `https://${host}/${identifier}`;
-    const result = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=EXCLUDED.employer_id, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [employer.rows[0].id, body.provider, identifier, body.boardUrl?.trim() || defaultBoardUrl, body.discoverySource?.trim() || 'manual', Math.max(3_600, Number(body.pollingIntervalSeconds) || 3_600)]);
+    : body.provider === 'linkedin' ? `https://${host}` : `https://${host}/${identifier}`;
+    const minimumInterval = body.provider === 'linkedin' ? 60 : 3_600;
+    const result = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=EXCLUDED.employer_id, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [employer.rows[0].id, body.provider, identifier, body.boardUrl?.trim() || defaultBoardUrl, body.discoverySource?.trim() || 'manual', Math.max(minimumInterval, Number(body.pollingIntervalSeconds) || 3_600)]);
     return result.rows[0];
   });
   return reply.code(201).send(board);
 });
 
 app.patch('/api/job-boards/:id', async (request, reply) => {
-  const body = request.body as { status?: string; pollingIntervalSeconds?: number };
+  const body = request.body as { status?: string; pollingIntervalSeconds?: number; linkedinQuery?: { keywords?: string; jobTypes?: string; experienceLevels?: string; routeParams?: string } };
   const assignments: string[] = []; const values: unknown[] = [];
   if (body.status !== undefined) { if (!['active', 'disabled'].includes(body.status)) return reply.code(400).send({ error: 'status must be active or disabled' }); values.push(body.status); assignments.push(`status=$${values.length}`); }
-  if (body.pollingIntervalSeconds !== undefined) { values.push(Math.max(3_600, Number(body.pollingIntervalSeconds) || 3_600)); assignments.push(`polling_interval_seconds=$${values.length}`); }
+  if (body.pollingIntervalSeconds !== undefined) { const providerResult = await pool.query('SELECT provider FROM job_boards WHERE id=$1', [(request.params as { id: string }).id]); const minimum = providerResult.rows[0]?.provider === 'linkedin' ? 60 : 3_600; values.push(Math.max(minimum, Number(body.pollingIntervalSeconds) || minimum)); assignments.push(`polling_interval_seconds=$${values.length}`); }
+  if (body.linkedinQuery !== undefined) {
+    if (!body.linkedinQuery.keywords?.trim()) return reply.code(400).send({ error: 'LinkedIn searches require keywords' });
+    const query = await pool.query('SELECT provider FROM job_boards WHERE id=$1', [(request.params as { id: string }).id]);
+    if (query.rows[0]?.provider !== 'linkedin') return reply.code(400).send({ error: 'linkedinQuery can only update LinkedIn searches' });
+    values.push(JSON.stringify({ keywords: body.linkedinQuery.keywords.trim(), jobTypes: body.linkedinQuery.jobTypes || 'all', experienceLevels: body.linkedinQuery.experienceLevels || 'all', routeParams: body.linkedinQuery.routeParams || '' })); assignments.push(`board_identifier=$${values.length}`);
+  }
   if (!assignments.length) return reply.code(400).send({ error: 'No changes supplied' });
   values.push((request.params as { id: string }).id);
   const result = await pool.query(`UPDATE job_boards SET ${assignments.join(',')}, updated_at=now() WHERE id=$${values.length} RETURNING *`, values);
