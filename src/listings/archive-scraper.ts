@@ -16,7 +16,7 @@ const providers: DiscoveryProvider[] = ['greenhouse', 'ashby', 'lever', 'workday
 const domains: Record<DiscoveryProvider, string[]> = {
   greenhouse: ['boards.greenhouse.io', 'job-boards.greenhouse.io'],
   ashby: ['jobs.ashbyhq.com'],
-  lever: ['jobs.lever.co'], workday: ['myworkdayjobs.com'], workable: ['apply.workable.com'], jazzhr: ['applytojob.com'], successfactors: ['successfactors.com'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
+  lever: ['jobs.lever.co'], workday: ['myworkdayjobs.com'], workable: ['apply.workable.com'], jazzhr: ['applytojob.com'], successfactors: ['successfactors.com', 'successfactors.eu'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
 };
 const junk = new Set(['_next', 'api', 'static', 'assets', 'meeting', 'b', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
 const slugShape = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$/;
@@ -80,13 +80,14 @@ export function extractAtsBoardFromUrl(value: string): Candidate | null {
   if (host.endsWith('.bamboohr.com')) return { provider: 'bamboohr', identifier: host.split('.')[0], boardUrl: `https://${host}/careers`, sourceUrl: value, source: 'url' };
   if (host.endsWith('.applytojob.com')) return { provider: 'jazzhr', identifier: host, boardUrl: `https://${host}/apply`, sourceUrl: value, source: 'url' };
   if (host.endsWith('.zohorecruit.com') && url.pathname.toLowerCase().startsWith('/jobs/careers')) return { provider: 'zoho_recruit', identifier: host, boardUrl: `https://${host}/jobs/Careers`, sourceUrl: value, source: 'url' };
+  if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (/^\/sfcareer\/jobreqcareer(?:\/|$)/i.test(url.pathname) || (/^\/career\/?$/i.test(url.pathname) && url.searchParams.has('company')))) return { provider: 'successfactors', identifier: url.origin, boardUrl: url.origin, sourceUrl: value, source: 'url' };
   if (host === 'apply.workable.com' && url.pathname.split('/').filter(Boolean).length >= 2) { const account = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'workable', identifier: account, boardUrl: `https://apply.workable.com/${account}`, sourceUrl: value, source: 'url' }; }
   if (host === 'careers-page.com' && url.pathname.split('/').filter(Boolean)[0]) { const slug = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'manatal', identifier: slug, boardUrl: `https://careers-page.com/${slug}`, sourceUrl: value, source: 'url' }; }
   const provider = (Object.entries(domains).find(([, hosts]) => hosts.some((domain) => host === domain || host.endsWith(`.${domain}`)))?.[0] ?? '') as DiscoveryProvider;
-  if (!provider) return null;
+  if (!provider || provider === 'successfactors') return null;
   const identifier = decodeURIComponent(url.pathname.replace(/^\/+/, '').split('/')[0] ?? '').trim();
   if (!identifier || !plausible(identifier, provider)) return null;
-  return { provider, identifier: provider === 'successfactors' ? url.origin : identifier, boardUrl: provider === 'successfactors' ? url.origin : publicBoardUrl(provider, identifier), sourceUrl: value, source: 'url' };
+  return { provider, identifier, boardUrl: publicBoardUrl(provider, identifier), sourceUrl: value, source: 'url' };
 }
 
 export function extractAtsBoardsFromText(text: string): Candidate[] {

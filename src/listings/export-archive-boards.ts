@@ -10,7 +10,7 @@ const providers: Provider[] = ['greenhouse', 'ashby', 'lever', 'workday', 'worka
 const domains: Record<Provider, string[]> = {
   greenhouse: ['boards.greenhouse.io', 'job-boards.greenhouse.io'], ashby: ['jobs.ashbyhq.com'], lever: ['jobs.lever.co'],
   workday: ['myworkdayjobs.com'], workable: ['apply.workable.com'], jazzhr: ['applytojob.com'],
-  successfactors: ['successfactors.com'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
+  successfactors: ['successfactors.com', 'successfactors.eu'], bamboohr: ['bamboohr.com'], zoho_recruit: ['zohorecruit.com'], manatal: ['careers-page.com']
 };
 const junk = new Set(['api', 'static', 'assets', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
 const userAgent = 'hiring-signal-local-board-export/0.1';
@@ -43,6 +43,8 @@ function boardFromUrl(value: string): Board | null {
     provider = 'jazzhr'; identifier = host; boardUrl = `https://${host}/apply`;
   } else if (host.endsWith('.zohorecruit.com')) {
     provider = 'zoho_recruit'; identifier = host; boardUrl = `https://${host}/jobs/Careers`;
+  } else if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (/^\/sfcareer\/jobreqcareer(?:\/|$)/i.test(url.pathname) || (/^\/career\/?$/i.test(url.pathname) && url.searchParams.has('company')))) {
+    provider = 'successfactors'; identifier = url.origin; boardUrl = url.origin;
   } else if (host === 'apply.workable.com') {
     provider = 'workable'; identifier = url.pathname.split('/').filter(Boolean)[0] ?? ''; boardUrl = `https://apply.workable.com/${identifier}`;
   } else if (host === 'careers-page.com') {
@@ -52,8 +54,9 @@ function boardFromUrl(value: string): Board | null {
     if (!provider) return null;
     const slug = decodeURIComponent(url.pathname.replace(/^\/+/, '').split('/')[0] ?? '').trim();
     if (!slug || junk.has(slug.toLowerCase()) || !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}$/.test(slug)) return null;
-    identifier = provider === 'successfactors' ? url.origin : slug;
-    boardUrl = provider === 'successfactors' ? url.origin : `https://${host}/${encodeURIComponent(slug)}`;
+    if (provider === 'successfactors') return null;
+    identifier = slug;
+    boardUrl = `https://${host}/${encodeURIComponent(slug)}`;
   }
   if (!provider || !identifier || identifier.length > 300) return null;
   if (provider === 'ashby' && identifier.toLowerCase().startsWith('root.')) return null;
