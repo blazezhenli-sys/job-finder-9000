@@ -44,7 +44,7 @@ function publicDashboardRead(request: FastifyRequest): boolean {
   if (path === '/api/events') return true;
   return [
     '/api/aggregator-registry', '/api/authors', '/api/companies', '/api/company-enrichment-tasks', '/api/company-signals',
-    '/api/company-social-tasks', '/api/job-boards', '/api/listing-departments', '/api/listing-discovery/jobs',
+    '/api/company-social-tasks', '/api/job-boards', '/api/linkedin-searches', '/api/listing-departments', '/api/listing-discovery/jobs',
     '/api/listing-poll-tasks', '/api/listings', '/api/market', '/api/monitoring', '/api/opportunities', '/api/rules'
   ].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
@@ -403,7 +403,7 @@ app.get('/api/companies/:id', async (request, reply) => {
   const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
   if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
   const [boards, summary, specialties, listings, activity, dailyActivity, storedSignals, events, socialLinks, socialActivity, emails] = await Promise.all([
-    pool.query(`SELECT b.*, count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count FROM job_boards b LEFT JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1 GROUP BY b.id ORDER BY b.status, b.provider, b.board_identifier`, [id]),
+    pool.query(`SELECT b.*, count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count FROM job_boards b LEFT JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1 AND b.provider <> 'linkedin' GROUP BY b.id ORDER BY b.status, b.provider, b.board_identifier`, [id]),
     pool.query(`SELECT count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count,
       count(l.id) FILTER (WHERE l.is_active AND jsonb_array_length(l.engineering_specialties) > 0)::int AS active_engineering_count,
       count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at)::int AS new_listing_count_7d,
@@ -487,9 +487,42 @@ app.patch('/api/listings/:id', async (request, reply) => {
   return result.rows[0];
 });
 
+app.get('/api/linkedin-searches', async () => ({ searches: (await pool.query(`SELECT s.*, b.id AS source_board_id, b.board_url, b.last_successful_poll, b.last_error, e.name AS employer_name, (SELECT count(*)::int FROM job_listings l WHERE l.board_id=b.id AND l.is_active) AS active_listing_count FROM linkedin_job_searches s JOIN job_boards b ON b.id=s.board_id JOIN employers e ON e.id=b.employer_id ORDER BY s.status, s.created_at DESC`)).rows }));
+
+app.post('/api/linkedin-searches', async (request, reply) => {
+  const body = request.body as { employerName?: string; keywords?: string; jobTypes?: string; experienceLevels?: string; routeParams?: string; pollingIntervalSeconds?: number };
+  if (!body.employerName?.trim() || !body.keywords?.trim()) return reply.code(400).send({ error: 'employerName and keywords are required' });
+  const query = { keywords: body.keywords.trim(), jobTypes: body.jobTypes || 'all', experienceLevels: body.experienceLevels || 'all', routeParams: body.routeParams || 'f_TPR=r3600' };
+  const identifier = JSON.stringify(query); const interval = Math.max(60, Number(body.pollingIntervalSeconds) || 600);
+  const created = await withTransaction(async (client) => {
+    const employer = await client.query(`INSERT INTO employers (name, website, identity_domain, identity_name_source, identity_domain_source) VALUES ($1,'','','manual','legacy') ON CONFLICT (name, website) DO UPDATE SET updated_at=now() RETURNING id`, [body.employerName!.trim()]);
+    const board = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,'linkedin',$2,'https://www.linkedin.com/jobs/search','linkedin-rsshub',$3) ON CONFLICT (provider, board_identifier) DO UPDATE SET status='active', polling_interval_seconds=EXCLUDED.polling_interval_seconds, updated_at=now() RETURNING id`, [employer.rows[0].id, identifier, interval]);
+    const search = await client.query(`INSERT INTO linkedin_job_searches (board_id, keywords, job_types, experience_levels, route_params, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (board_id) DO UPDATE SET keywords=EXCLUDED.keywords, job_types=EXCLUDED.job_types, experience_levels=EXCLUDED.experience_levels, route_params=EXCLUDED.route_params, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [board.rows[0].id, query.keywords, query.jobTypes, query.experienceLevels, query.routeParams, interval]);
+    return search.rows[0];
+  });
+  return reply.code(201).send(created);
+});
+
+app.patch('/api/linkedin-searches/:id', async (request, reply) => {
+  const id = (request.params as { id: string }).id; const body = request.body as { employerName?: string; keywords?: string; jobTypes?: string; experienceLevels?: string; routeParams?: string; pollingIntervalSeconds?: number; status?: string };
+  const old = await pool.query('SELECT * FROM linkedin_job_searches WHERE id=$1', [id]); if (!old.rows[0]) return reply.code(404).send({ error: 'LinkedIn search not found' });
+  if (body.status !== undefined && !['active','disabled'].includes(body.status)) return reply.code(400).send({ error: 'status must be active or disabled' });
+  const row = old.rows[0]; const q = { keywords: body.keywords?.trim() || row.keywords, jobTypes: body.jobTypes || row.job_types, experienceLevels: body.experienceLevels || row.experience_levels, routeParams: body.routeParams ?? row.route_params };
+  if (!q.keywords) return reply.code(400).send({ error: 'keywords are required' }); const interval = Math.max(60, Number(body.pollingIntervalSeconds) || Number(row.polling_interval_seconds)); const status = body.status || row.status;
+  const updated = await withTransaction(async (client) => {
+    const board = await client.query(`UPDATE job_boards SET board_identifier=$1, polling_interval_seconds=$2, status=$3, updated_at=now() WHERE id=$4 RETURNING id`, [JSON.stringify(q), interval, status, row.board_id]);
+    if (body.employerName?.trim()) await client.query(`UPDATE employers SET name=$1, updated_at=now() WHERE id=(SELECT employer_id FROM job_boards WHERE id=$2)`, [body.employerName.trim(), row.board_id]);
+    return (await client.query(`UPDATE linkedin_job_searches SET keywords=$1, job_types=$2, experience_levels=$3, route_params=$4, polling_interval_seconds=$5, status=$6, updated_at=now() WHERE id=$7 RETURNING *`, [q.keywords,q.jobTypes,q.experienceLevels,q.routeParams,interval,status,id])).rows[0];
+  });
+  return updated;
+});
+
+app.delete('/api/linkedin-searches/:id', async (request) => { const id=(request.params as {id:string}).id; await pool.query(`UPDATE linkedin_job_searches SET status='disabled',updated_at=now() WHERE id=$1`,[id]); await pool.query(`UPDATE job_boards SET status='disabled',updated_at=now() WHERE id=(SELECT board_id FROM linkedin_job_searches WHERE id=$1)`,[id]); return {ok:true}; });
+
 app.get('/api/job-boards', async (request) => {
   const query = request.query as { limit?: string; offset?: string; status?: string; provider?: string; employer?: string };
   const values: unknown[] = []; const conditions: string[] = [];
+  conditions.push(`b.provider <> 'linkedin'`);
   if (query.status && ['active', 'disabled'].includes(query.status)) { values.push(query.status); conditions.push(`b.status=$${values.length}`); }
   if (provider(query.provider)) { values.push(query.provider); conditions.push(`b.provider=$${values.length}`); }
   if (query.employer) { values.push(`%${query.employer}%`); conditions.push(`e.name ILIKE $${values.length}`); }
