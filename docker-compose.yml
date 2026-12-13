@@ -40,15 +40,14 @@ services:
       searxng:
         condition: service_started
   searxng:
-    image: searxng/searxng:latest
+    build:
+      context: ./searxng
     restart: unless-stopped
     environment:
       SEARXNG_SECRET: "${SEARXNG_SECRET:-local-development-secret-change-me}"
       SEARXNG_PORT: "8080"
       SEARXNG_BIND_ADDRESS: "0.0.0.0"
       SEARXNG_LIMITER: "false"
-    volumes:
-      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
     expose:
       - "8080"
   rsshub:
