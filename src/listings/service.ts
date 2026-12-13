@@ -7,7 +7,7 @@ import { getPreferences, pool, withTransaction } from '../db.js';
 import { config } from '../config.js';
 import type { JobBoard, NormalizedJobListing } from '../types.js';
 import { events } from '../pipeline-service.js';
-import { identityFromListings, normalizeCompanyDomain, normalizeCompanyName, resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
+import { identityFromListings, normalizeCompanyDomain, normalizeCompanyName, resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveManatalBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
 import { resolveExistingBoardEmployer } from './employer-resolution.js';
 import { emailSourceKey, extractEmails } from './emails.js';
 
@@ -177,6 +177,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       ? await resolveAtsBoardIdentity(board.provider as 'greenhouse' | 'ashby' | 'lever', board.boardIdentifier, listings, board.employerName)
       : board.provider === 'workday' ? await resolveWorkdayBoardIdentity(board.boardIdentifier, listings, board.employerName)
         : board.provider === 'bamboohr' ? await resolveBambooHrBoardIdentity(board.boardIdentifier, listings, board.employerName)
+        : board.provider === 'manatal' ? await resolveManatalBoardIdentity(board.boardIdentifier, listings, board.employerName)
         : identityFromListings(listings);
     await withTransaction(async (client) => resolveExistingBoardEmployer(client, {
       boardId: board.id,

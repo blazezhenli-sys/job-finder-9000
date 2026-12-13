@@ -285,7 +285,7 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
   if (providerName === 'lever' && parts[0] === 'jobs.lever.co') return parts[1] ?? '';
   if (providerName === 'workable' && parts[0].endsWith('.workable.com')) return parts[0].split('.')[0];
   if (providerName === 'bamboohr' && parts[0].endsWith('.bamboohr.com')) return parts[0].split('.')[0];
-  if (providerName === 'manatal' && parts[0] === 'careers-page.com') return parts[1] ?? '';
+  if (providerName === 'manatal' && ['careers-page.com', 'www.careers-page.com'].includes(parts[0])) return parts[1] ?? '';
   if (providerName === 'jazzhr') return parts[0].includes('.applytojob.com') ? parts[0] : raw;
   if (providerName === 'zoho_recruit') return parts[0].includes('.zohorecruit.com') ? parts[0] : raw;
   return parts.at(-1) ?? '';

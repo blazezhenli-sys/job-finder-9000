@@ -491,3 +491,26 @@ export async function resolveBambooHrBoardIdentity(identifier: string, listings:
     return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
   }
 }
+
+export async function resolveManatalBoardIdentity(identifier: string, listings: NormalizedJobListing[] = [], fallbackName = ''): Promise<CompanyIdentity> {
+  const fromListings = identityFromListings(listings);
+  try {
+    const response = await fetch(`https://api.manatal.com/open/v3/career-page/${encodeURIComponent(identifier)}/`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'hiring-signal-discovery-identity/0.1' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!response.ok) return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+    const payload = record(await response.json());
+    const name = text(payload?.name) || fromListings.name || fallbackName;
+    const domain = normalizeCompanyDomain(text(payload?.website)) || fromListings.domain || '';
+    return {
+      ...(name ? { name } : {}),
+      ...(domain ? { domain, website: websiteForDomain(domain) } : {}),
+      confidence: domain && name ? 'high' : name ? 'medium' : 'unknown',
+      sources: [...new Set([...fromListings.sources, ...(name || domain ? ['ats_board_page'] : [])])],
+      evidence: { manatalCareerPage: identifier, ...(domain ? { profileWebsite: domain } : {}) }
+    };
+  } catch {
+    return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+  }
+}
