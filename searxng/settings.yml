@@ -5,5 +5,21 @@ search:
     - html
     - json
 
+engines:
+  - name: duckduckgo
+    disabled: true
+  - name: duckduckgo web
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: qwant
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yep
+    disabled: false
+  - name: mwmbl
+    disabled: false
+
 server:
   limiter: false
