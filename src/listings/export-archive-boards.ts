@@ -210,10 +210,23 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
             pageLines = [];
           }
           if (!pageLines.length) {
-            console.log(`Common Crawl index exhausted for ${provider} · ${domain} after ${page} page(s)`);
-            checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
-            await saveCheckpoint(checkpointFile, checkpoint);
-            break;
+            // A single empty 200 response is not enough evidence that pagination
+            // ended: retry this exact page twice before treating it as EOF.
+            for (let confirmation = 1; confirmation <= 2 && !pageLines.length; confirmation += 1) {
+              await new Promise((resolve) => setTimeout(resolve, 1_000));
+              try {
+                pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, `${label} confirmation ${confirmation}/2`);
+              } catch (error) {
+                if (!isPageExhaustion(error, page)) throw error;
+                pageLines = [];
+              }
+            }
+            if (!pageLines.length) {
+              console.log(`Common Crawl index exhaustion confirmed by 3 empty responses for ${provider} · ${domain} at page ${page}; scanned ${page} page(s)`);
+              checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
+              await saveCheckpoint(checkpointFile, checkpoint);
+              break;
+            }
           }
           const pageHash = pageLines.join('\n');
           if (pageHash === priorPageHash) throw new Error(`Common Crawl repeated page ${page}; stopping rather than exporting a partial scan.`);
