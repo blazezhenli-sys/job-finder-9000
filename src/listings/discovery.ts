@@ -196,7 +196,7 @@ export async function createUploadedDiscoveryJob(candidates: UploadCandidate[], 
         ON CONFLICT (provider, board_identifier) DO UPDATE SET board_url=EXCLUDED.board_url,
           employer_name=CASE WHEN EXCLUDED.employer_name<>'' THEN EXCLUDED.employer_name ELSE listing_discovery_candidates.employer_name END,
           discovery_source='uploaded_file', source_url=EXCLUDED.source_url, metadata=listing_discovery_candidates.metadata || EXCLUDED.metadata,
-          status=CASE WHEN listing_discovery_candidates.status='imported' THEN 'imported' ELSE 'candidate' END,
+          status=CASE WHEN listing_discovery_candidates.status IN ('imported','rejected') THEN listing_discovery_candidates.status ELSE 'candidate' END,
           next_validation_at=now(), discovery_job_id=EXCLUDED.discovery_job_id, last_error=NULL, updated_at=now()`, values);
     }
     await client.query('UPDATE listing_discovery_jobs SET candidates_seen=$2, updated_at=now() WHERE id=$1', [job.id, candidates.length]);
