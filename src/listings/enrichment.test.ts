@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapSearxngSocialResults } from './enrichment.js';
+import { companySizeFromLinkedInHtml, companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapSearxngSocialResults } from './enrichment.js';
 
 describe('company social enrichment', () => {
+  it('reads LinkedIn employee ranges shown range-first and in structured company data', () => {
+    expect(companySizeFromLinkedInHtml('<span>360 followers</span><span>2-10 employees</span>')).toBe('micro');
+    expect(companySizeFromLinkedInHtml('&quot;employeeCountRange&quot;:{&quot;start&quot;:11,&quot;end&quot;:50}')).toBe('small');
+  });
+
   it('selects bounded relevant same-site pages and excludes external links', () => {
     const urls = extractRelevantPageUrls(`<a href="/contact">Contact</a>
       <a href="https://www.example.com/about-us">About us</a>

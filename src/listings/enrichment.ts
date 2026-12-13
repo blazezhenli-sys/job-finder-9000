@@ -41,20 +41,34 @@ function decodeHtml(value: string): string {
 }
 
 export function companySizeFromLinkedInHtml(html: string): string {
-  // LinkedIn public pages may expose this as employee-count-range metadata or
-  // as ordinary About-page text. Treat it as a coarse band, not headcount.
+  // LinkedIn exposes ranges in structured employeeCountRange data and in text
+  // such as "2-10 employees".
   const decoded = decodeHtml(html).replace(/\\u002[dD]/g, '-');
-  const range = '(1\\s*(?:-|to)\\s*10|11\\s*(?:-|to)\\s*50|51\\s*(?:-|to)\\s*200|201\\s*(?:-|to)\\s*500|501\\s*(?:-|to)\\s*1,?000|1,?001\\s*(?:-|to)\\s*5,?000|5,?001\\s*(?:-|to)\\s*10,?000|10,?001\\s*\\+|10,?000\\s*\\+)';
-  const labelPattern = new RegExp(`(?:employee[- ]count[- ]range|company[- ]size|employees)[\\s\\S]{0,1000}?${range}`, 'i');
-  const match = decoded.match(labelPattern) ?? decoded.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').match(labelPattern);
+  const structured = decoded.match(/"employeeCountRange"\s*:\s*\{\s*"start"\s*:\s*(\d+)\s*,\s*"end"\s*:\s*(\d+|null)/i);
+  if (structured) return companySizeFromRange(Number(structured[1]), structured[2] === 'null' ? null : Number(structured[2]));
+  const range = '(1|2)\\s*(?:-|to)\\s*10|11\\s*(?:-|to)\\s*50|51\\s*(?:-|to)\\s*200|201\\s*(?:-|to)\\s*500|501\\s*(?:-|to)\\s*1,?000|1,?001\\s*(?:-|to)\\s*5,?000|5,?001\\s*(?:-|to)\\s*10,?000|10,?001\\s*\\+|10,?000\\s*\\+';
+  const rangeFirst = new RegExp(`((?:${range}))\\s+employees\\b`, 'i');
+  const labelFirst = new RegExp(`(?:employee[- ]count[- ]range|company[- ]size|employees)[\\s\\S]{0,1000}?((?:${range}))`, 'i');
+  const plainText = decoded.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  const match = decoded.match(rangeFirst) ?? plainText.match(rangeFirst) ?? decoded.match(labelFirst) ?? plainText.match(labelFirst);
   if (!match) return 'unknown';
   const band = match[1].replace(/,/g, '').replace(/\s+/g, '').toLowerCase();
-  if (band.startsWith('1-10') || band.startsWith('1to10')) return 'micro';
+  if (band.startsWith('1-10') || band.startsWith('1to10') || band.startsWith('2-10') || band.startsWith('2to10')) return 'micro';
   if (band.startsWith('11-50') || band.startsWith('11to50')) return 'small';
   if (band.startsWith('51-200') || band.startsWith('51to200')) return 'medium';
   if (band.startsWith('201-500') || band.startsWith('201to500') || band.startsWith('501-1000') || band.startsWith('501to1000')) return 'large';
   if (band.startsWith('1001-5000') || band.startsWith('1001to5000') || band.startsWith('5001-10000') || band.startsWith('5001to10000')) return 'enterprise';
   if (band.startsWith('10001+') || band.startsWith('10000+')) return 'mega_enterprise';
+  return 'unknown';
+}
+
+function companySizeFromRange(start: number, end: number | null): string {
+  if (end === null || start >= 10_001) return 'mega_enterprise';
+  if (start >= 1_001 && end <= 10_000) return 'enterprise';
+  if (start >= 201 && end <= 1_000) return 'large';
+  if (start >= 51 && end <= 200) return 'medium';
+  if (start >= 11 && end <= 50) return 'small';
+  if (start >= 1 && end <= 10) return 'micro';
   return 'unknown';
 }
 
