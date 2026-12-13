@@ -18,9 +18,17 @@ WITH workday_names AS (
     AND length(b.board_identifier) - length(replace(b.board_identifier, '|', '')) = 2
   ORDER BY b.employer_id, b.created_at
 ), normalized_names AS (
-  SELECT employer_id, board_identifier,
-    regexp_replace(initcap(regexp_replace(replace(replace(source_name, '.', ' '), '_', ' '), '[-]+', ' ', 'g')), '\mCc\M$', 'CC') AS display_name
-  FROM workday_names
+  SELECT w.employer_id, w.board_identifier,
+    regexp_replace(initcap(regexp_replace(replace(replace(w.source_name, '.', ' '), '_', ' '), '[-]+', ' ', 'g')), '\mCc\M$', 'CC') AS display_name,
+    e.website,
+    row_number() OVER (
+      PARTITION BY regexp_replace(initcap(regexp_replace(replace(replace(w.source_name, '.', ' '), '_', ' '), '[-]+', ' ', 'g')), '\mCc\M$', 'CC'), e.website
+      ORDER BY e.created_at, e.id
+    ) AS target_rank
+  FROM workday_names w
+  JOIN employers e ON e.id = w.employer_id
+  WHERE e.name = w.board_identifier
+    AND e.identity_name_source IN ('legacy', 'ats_slug')
 )
 UPDATE employers e
 SET name = w.display_name,
@@ -28,8 +36,8 @@ SET name = w.display_name,
     updated_at = now()
 FROM normalized_names w
 WHERE e.id = w.employer_id
-  AND e.name = w.board_identifier
-  AND e.identity_name_source IN ('legacy', 'ats_slug')
+  AND w.target_rank = 1
+  AND w.display_name <> ''
   AND NOT EXISTS (
     SELECT 1 FROM employers existing
     WHERE existing.id <> e.id
