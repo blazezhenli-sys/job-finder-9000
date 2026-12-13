@@ -17,6 +17,14 @@ const domains: Record<DiscoveryProvider, string[]> = {
 const junk = new Set(['_next', 'api', 'static', 'assets', 'meeting', 'b', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'embed', 'css', 'js', 'images', 'img']);
 const slugShape = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}$/;
 
+function fallbackEmployerName(provider: DiscoveryProvider, identifier: string): string {
+  if (provider !== 'workday') return identifier;
+  const [, tenant, site] = identifier.split('|');
+  const source = site && !/^external$/i.test(site) ? site : tenant || identifier;
+  const name = source.replace(/[_-]?(careers?)$/i, '').replace(/[._-]+/g, ' ').trim();
+  return name.replace(/\b\w/g, (character) => character.toUpperCase()).replace(/\bCc$/i, 'CC') || identifier;
+}
+
 export function extractAtsBoardFromUrl(value: string): (UploadCandidate & { source: string }) | null {
   let url: URL;
   try { url = new URL(value); } catch { return null; }
@@ -94,7 +102,9 @@ function normalizeUploadRow(value: unknown): UploadCandidate | null {
   if (!resolvedIdentifier || resolvedIdentifier.length > 300) return null;
   const boardUrl = boardUrlInput || (parsed?.provider === provider ? parsed.boardUrl : '');
   if (!boardUrl || !/^https:\/\//i.test(boardUrl)) return null;
-  return { provider, identifier: resolvedIdentifier, boardUrl, employerName: String(row.employer_name ?? row.employerName ?? '').trim().slice(0, 300) || resolvedIdentifier, sourceUrl: sourceUrl || boardUrl };
+  const suppliedName = String(row.employer_name ?? row.employerName ?? '').trim().slice(0, 300);
+  const employerName = !suppliedName || suppliedName === resolvedIdentifier ? fallbackEmployerName(provider, resolvedIdentifier) : suppliedName;
+  return { provider, identifier: resolvedIdentifier, boardUrl, employerName, sourceUrl: sourceUrl || boardUrl };
 }
 
 function parseCsvLine(line: string): string[] {
