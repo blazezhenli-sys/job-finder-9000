@@ -9,7 +9,7 @@ let running = false;
 const enrichmentBatchSize = 500;
 const enrichmentScanBatchSize = 1_000;
 
-type EnrichmentResult = { status: 'completed' | 'failed'; linksFound: number; emailsFound: number; pagesFetched: number; careerUrl?: string; companySize?: string; employeeCount?: number | null; companySizeRetryable?: boolean; linkedinStatus?: string; error?: string };
+type EnrichmentResult = { status: 'completed' | 'failed'; linksFound: number; emailsFound: number; pagesFetched: number; careerUrl?: string; companySize?: string; employeeCount?: number | null; companySizeRetryable?: boolean; linkedinStatus?: string; socialSearchSucceeded?: boolean; error?: string };
 
 type EmployerEnrichmentCandidate = { website?: string; verified_domain?: string; identity_domain?: string };
 
@@ -77,17 +77,17 @@ async function processTask(task: { employerId: string; taskId: string }) {
   await pool.query(`UPDATE company_enrichment_tasks SET status='running', started_at=now() WHERE id=$1`, [task.taskId]);
   events.emit('company-enrichment-task', { taskId: task.taskId, employerId: task.employerId, status: 'running' });
   try {
-    const employer = await pool.query(`SELECT e.website, e.verified_domain, e.identity_domain,
+    const employer = await pool.query(`SELECT e.name, e.website, e.verified_domain, e.identity_domain,
       (SELECT profile_url FROM company_social_links WHERE employer_id=e.id AND platform='linkedin' AND is_active ORDER BY last_seen_at DESC LIMIT 1) AS linkedin_url
       FROM employers e WHERE e.id=$1`, [task.employerId]);
     const website = enrichmentWebsite(employer.rows[0] ?? {});
-    const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '');
+    const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '', employer.rows[0]?.name ?? '');
     const links = enrichment.socialLinks;
     const emails = enrichment.emails;
     await withTransaction(async (client) => {
       for (const link of links) await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url) VALUES ($1,$2,$3,$4)
         ON CONFLICT (employer_id, platform, profile_url) DO UPDATE SET last_seen_at=now(), is_active=true, source_url=EXCLUDED.source_url, updated_at=now()`, [task.employerId, link.platform, link.profileUrl, link.sourceUrl]);
-      await client.query(`UPDATE company_social_links SET is_active=false, updated_at=now() WHERE employer_id=$1 AND last_seen_at < now() - interval '1 second'`, [task.employerId]);
+      if (enrichment.socialSearchSucceeded) await client.query(`UPDATE company_social_links SET is_active=false, updated_at=now() WHERE employer_id=$1 AND last_seen_at < now() - interval '1 second'`, [task.employerId]);
       if (config.enableEmailExtraction) for (const email of emails) {
         const canonical = await client.query(`INSERT INTO company_emails (employer_id, email, category) VALUES ($1,$2,$3)
           ON CONFLICT (employer_id, email) DO UPDATE SET category=EXCLUDED.category, is_active=true, last_seen_at=now(), updated_at=now() RETURNING id`, [task.employerId, email.email, email.category]);
@@ -104,7 +104,8 @@ async function processTask(task: { employerId: string; taskId: string }) {
           WHERE e.employer_id=$1`, [task.employerId]);
       }
     });
-    await finishTask(task.taskId, task.employerId, { status: enrichment.websiteError ? 'failed' : 'completed', linksFound: links.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, error: enrichment.websiteError });
+    const error = [enrichment.websiteError, enrichment.socialSearchError].filter(Boolean).join('; ') || undefined;
+    await finishTask(task.taskId, task.employerId, { status: error ? 'failed' : 'completed', linksFound: links.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, socialSearchSucceeded: enrichment.socialSearchSucceeded, error });
   } catch (error) {
     await finishTask(task.taskId, task.employerId, { status: 'failed', linksFound: 0, emailsFound: 0, pagesFetched: 0, error: error instanceof Error ? error.message : String(error), linkedinStatus: 'not_checked' });
   }

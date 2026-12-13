@@ -1,11 +1,12 @@
 import { isIP } from 'node:net';
+import { search as searchDuckDuckGo } from 'duck-duck-scrape';
 import { config } from '../config.js';
 import { extractEmails, type EmailObservation } from './emails.js';
 
 export type SocialPlatform = 'linkedin' | 'x' | 'github' | 'bluesky' | 'mastodon' | 'youtube' | 'instagram' | 'facebook' | 'tiktok' | 'threads';
 
 export type SocialLink = { platform: SocialPlatform; profileUrl: string; sourceUrl: string };
-export type CompanyEnrichment = { socialLinks: SocialLink[]; careerUrl: string; emails: EmailObservation[]; scannedEmailPageUrls: string[]; pagesFetched: number; companySize: string; employeeCount: number | null; companySizeRetryable: boolean; linkedinStatus: 'not_found' | 'fetched' | 'no_data' | 'rate_limited' | 'failed'; websiteError?: string };
+export type CompanyEnrichment = { socialLinks: SocialLink[]; socialSearchSucceeded: boolean; careerUrl: string; emails: EmailObservation[]; scannedEmailPageUrls: string[]; pagesFetched: number; companySize: string; employeeCount: number | null; companySizeRetryable: boolean; linkedinStatus: 'not_found' | 'fetched' | 'no_data' | 'rate_limited' | 'failed'; websiteError?: string; socialSearchError?: string };
 
 const socialHosts: Array<[SocialPlatform, Set<string>]> = [
   ['linkedin', new Set(['linkedin.com'])],
@@ -21,6 +22,11 @@ const socialHosts: Array<[SocialPlatform, Set<string>]> = [
 ];
 
 const socialHostsByName = new Map(socialHosts.flatMap(([platform, hosts]) => [...hosts].map((host) => [host, platform] as const)));
+const socialSearchSites: Array<[SocialPlatform, string]> = [
+  ['linkedin', 'linkedin.com/company'], ['x', 'x.com'], ['github', 'github.com'], ['bluesky', 'bsky.app/profile'],
+  ['mastodon', 'mastodon.social OR hachyderm.io OR infosec.exchange OR fosstodon.org OR mstdn.social OR mastodon.online'],
+  ['youtube', 'youtube.com'], ['instagram', 'instagram.com'], ['facebook', 'facebook.com'], ['tiktok', 'tiktok.com'], ['threads', 'threads.net']
+];
 const instagramNonProfileRoutes = new Set(['accounts', 'about', 'ar', 'challenge', 'direct', 'developer', 'emails', 'explore', 'legal', 'oauth', 'p', 'privacy', 'reel', 'reels', 'session', 'stories', 'tv', 'web']);
 const xNonProfileRoutes = new Set(['compose', 'explore', 'hashtag', 'home', 'i', 'intent', 'login', 'messages', 'notifications', 'search', 'settings', 'share']);
 const facebookProfileSuffixes = new Set(['about', 'events', 'followers', 'following', 'mentions', 'photos', 'posts', 'reels', 'reviews', 'videos']);
@@ -142,6 +148,40 @@ function normalizeSocialUrl(value: string, sourceUrl: string): string {
     parsed.pathname = canonicalPath;
     return parsed.href;
   } catch { return ''; }
+}
+
+export function companySocialSearchQuery(platform: SocialPlatform, companyName: string, companyDomain: string): string {
+  const site = socialSearchSites.find(([candidate]) => candidate === platform)?.[1];
+  if (!site) throw new Error(`Unsupported social platform: ${platform}`);
+  const identity = [companyName, companyDomain].filter(Boolean).map((value) => `"${value.replace(/["\\]/g, '')}"`).join(' ');
+  return `site:${site} ${identity}`.trim();
+}
+
+export function mapDuckDuckGoSocialResults(results: Array<{ url: string }>, platform: SocialPlatform, sourceUrl: string): SocialLink[] {
+  const found = new Map<string, SocialLink>();
+  for (const result of results) {
+    const normalized = normalizeSocialUrl(result.url, sourceUrl);
+    if (!normalized || socialPlatform(normalized) !== platform) continue;
+    const link = { platform, profileUrl: normalized, sourceUrl };
+    found.set(normalized, link);
+  }
+  return [...found.values()];
+}
+
+async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string }> {
+  const links = new Map<string, SocialLink>();
+  const failures: string[] = [];
+  for (const [platform] of socialSearchSites) {
+    const query = companySocialSearchQuery(platform, companyName, companyDomain);
+    const sourceUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+    try {
+      const response = await searchDuckDuckGo(query, { locale: 'en-us', region: 'wt-wt' });
+      for (const link of mapDuckDuckGoSocialResults(response.results, platform, sourceUrl)) links.set(`${link.platform}:${link.profileUrl}`, link);
+    } catch (error) {
+      failures.push(`${platform}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { links: [...links.values()], error: failures.length ? failures.join('; ') : undefined };
 }
 
 function normalizePublicUrl(value: string, sourceUrl: string): string {
@@ -288,7 +328,7 @@ export async function fetchCompanySocialLinks(website: string): Promise<SocialLi
   return (await fetchCompanyEnrichment(website)).socialLinks;
 }
 
-export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = ''): Promise<CompanyEnrichment> {
+export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = '', companyName = ''): Promise<CompanyEnrichment> {
   let homepage: { url: string; html: string } | undefined;
   let websiteError: string | undefined;
   try { homepage = await fetchCompanyPage(website); }
@@ -298,8 +338,13 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
     try { const page = await fetchCompanyPage(pageUrl, homepage.url); if (page.html) pages.push(page); }
     catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
-  const socialLinks = [...new Map(pages.flatMap((page) => extractSocialLinks(page.html, page.url)).map((link) => [`${link.platform}:${link.profileUrl}`, link])).values()]
-    .sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
+  let searchResult: { links: SocialLink[]; error?: string } = { links: [] };
+  try {
+    const parsedWebsite = publicHttpUrl(website);
+    const domain = parsedWebsite.hostname.replace(/^www\./i, '');
+    searchResult = await searchCompanySocials(companyName || domain, domain);
+  } catch (error) { searchResult.error = error instanceof Error ? error.message : String(error); }
+  const socialLinks = searchResult.links.sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
   const emails = config.enableEmailExtraction
     ? pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
@@ -325,5 +370,5 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
     }
   }
-  return { socialLinks, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
+  return { socialLinks, socialSearchSucceeded: !searchResult.error, socialSearchError: searchResult.error, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }

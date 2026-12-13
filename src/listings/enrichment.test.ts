@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment } from './enrichment.js';
+import { describe, expect, it, vi } from 'vitest';
+import { companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapDuckDuckGoSocialResults } from './enrichment.js';
+
+vi.mock('duck-duck-scrape', () => ({ search: vi.fn(async () => ({ results: [] })) }));
 
 describe('company social enrichment', () => {
   it('selects bounded relevant same-site pages and excludes external links', () => {
@@ -27,6 +29,19 @@ describe('company social enrichment', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('builds company identity queries and accepts only matching platform profiles from DDG results', () => {
+    expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" "acme.com"');
+    const sourceUrl = 'https://duckduckgo.com/?q=acme';
+    expect(mapDuckDuckGoSocialResults([
+      { url: 'https://www.linkedin.com/company/acme/about?trk=search' },
+      { url: 'https://www.linkedin.com/in/person' },
+      { url: 'https://example.com/company/acme' }
+    ], 'linkedin', sourceUrl)).toEqual([
+      { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/acme', sourceUrl }
+    ]);
+    expect(mapDuckDuckGoSocialResults([], 'x', sourceUrl)).toEqual([]);
   });
 
   it('extracts explicit social profiles from JSON-LD and HTML links', () => {
