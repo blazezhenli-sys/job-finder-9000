@@ -160,7 +160,11 @@ function locations(value: unknown): string[] {
 async function json(url: string, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(url, { ...init, headers: { Accept: 'application/json', 'User-Agent': userAgent, ...(init.headers ?? {}) }, signal: init.signal ?? AbortSignal.timeout(25_000) });
   if (!response.ok) throw new Error(`ATS request returned HTTP ${response.status}`);
-  return await response.json();
+  try { return await response.json(); }
+  catch (error) {
+    if (response.redirected) throw new Error(`ATS request returned HTTP 302 after redirect to ${response.url}: response was not JSON`);
+    throw error;
+  }
 }
 
 export function parseGreenhouseJobs(payload: unknown): NormalizedJobListing[] {
