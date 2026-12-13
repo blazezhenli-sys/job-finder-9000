@@ -2,12 +2,10 @@
 // listings/discovery.ts, which handles only uploaded-board validation.
 import { request as httpsRequest } from 'node:https';
 import { config } from '../config.js';
-import { pool, withTransaction } from '../db.js';
+import { pool } from '../db.js';
 import { events } from '../pipeline-service.js';
 import type { AtsProvider } from '../types.js';
-import { fetchAtsBoard } from './ats.js';
-import { resolveAtsBoardIdentity } from './identity.js';
-import { ensureEmployerForBoard } from './employer-resolution.js';
+import { validateCandidate } from './discovery.js';
 
 export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
 type DiscoveryMode = 'full' | 'recent';
@@ -468,45 +466,6 @@ async function upsertCandidate(candidate: Candidate, jobId?: string) {
 async function extractExistingOpportunityUrls(jobId: string, since?: Date) {
   const result = await pool.query(`SELECT id, source_url, text, signal_category FROM opportunities${since ? ' WHERE first_seen_at >= $1' : ''}`, since ? [since] : []);
   for (const row of result.rows) for (const candidate of extractAtsBoardsFromText(`${row.source_url ?? ''}\n${row.text ?? ''}`)) await upsertCandidate({ ...candidate, source: `post_url:${row.signal_category}`, metadata: { opportunityId: row.id, signalCategory: row.signal_category } }, jobId);
-}
-
-async function importCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string }) {
-    const identity = ['greenhouse', 'ashby', 'lever'].includes(row.provider) ? await resolveAtsBoardIdentity(row.provider as 'greenhouse' | 'ashby' | 'lever', row.board_identifier, [], row.employer_name) : { name: row.employer_name, confidence: 'low' as const, sources: [], evidence: {} };
-  await withTransaction(async (client) => {
-    const existingBoard = await client.query('SELECT id, employer_id FROM job_boards WHERE provider=$1 AND board_identifier=$2', [row.provider, row.board_identifier]);
-    const employerId = await ensureEmployerForBoard(client, {
-      currentEmployerId: existingBoard.rows[0]?.employer_id ?? null,
-      provider: row.provider as 'greenhouse' | 'ashby' | 'lever',
-      boardIdentifier: row.board_identifier,
-      identity,
-      provisionalName: row.employer_name || row.board_identifier
-    });
-    const board = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source) VALUES ($1,$2,$3,$4,$5)
-      ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=$1, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, updated_at=now() RETURNING id`, [employerId, row.provider, row.board_identifier, row.board_url, `discovery:${row.discovery_source}`]);
-    await client.query(`UPDATE listing_discovery_candidates SET status='imported', imported_board_id=$2, updated_at=now() WHERE id=$1`, [row.id, board.rows[0].id]);
-  });
-}
-
-async function validateCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string; validation_attempts: number }) {
-  let status = 200;
-  let errorMessage: string | null = null;
-  try {
-    // HEAD responses are not a reliable indication that the listings endpoint
-    // works. Use the exact GET and parser that the polling worker uses.
-    await fetchAtsBoard(row.provider, row.board_identifier);
-  } catch (error) {
-    errorMessage = error instanceof Error ? error.message : String(error);
-    const matchedStatus = errorMessage.match(/HTTP (\d{3})/);
-    status = matchedStatus ? Number(matchedStatus[1]) : 0;
-  }
-  const valid = status >= 200 && status < 300;
-  const permanentlyUnavailable = status === 401 || status === 403 || status === 404 || (status >= 300 && status < 400);
-  await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2,
-    status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN 'rejected' ELSE 'candidate' END,
-    next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN now() ELSE now() + interval '1 hour' END,
-    last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid || permanentlyUnavailable ? null : errorMessage ?? `HTTP ${status}`]);
-  if (valid) await importCandidate(row);
-  return valid;
 }
 
 async function updateJob(jobId: string, values: Record<string, unknown>) {

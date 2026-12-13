@@ -154,7 +154,7 @@ async function importCandidate(row: { id: string; provider: DiscoveryProvider; b
   });
 }
 
-async function validateCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string }) {
+export async function validateCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string }) {
   let status = 200; let errorMessage: string | null = null;
   try { await fetchAtsBoard(row.provider, row.board_identifier); }
   catch (error) { errorMessage = error instanceof Error ? error.message : String(error); status = Number(errorMessage.match(/HTTP (\d{3})/)?.[1] ?? 0); }
