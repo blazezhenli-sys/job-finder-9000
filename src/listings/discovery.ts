@@ -160,20 +160,19 @@ export async function validateCandidate(row: { id: string; provider: DiscoveryPr
   catch (error) { errorMessage = error instanceof Error ? error.message : String(error); status = Number(errorMessage.match(/HTTP (\d{3})/)?.[1] ?? 0); }
   const valid = status >= 200 && status < 300;
   const authenticationRequired = status === 401 || status === 403;
-  const permanentlyUnavailable = authenticationRequired || status === 404 || (status >= 300 && status < 400);
+  const rejected = !valid;
   if (!valid) {
-    const retryAt = authenticationRequired ? 'not retrying (authentication required)' : permanentlyUnavailable ? 'not retrying (board unavailable or redirected)' : 'retrying in 1 hour';
-    console.warn(`[worker] Could not validate ATS board; skipping this board and continuing (${row.provider}/${row.board_identifier}; HTTP ${status}; ${retryAt}): ${(errorMessage || 'Board returned no successful response').slice(0, 300)}`);
+    const reason = authenticationRequired ? 'authentication required' : status >= 300 && status < 400 ? 'redirected' : status === 404 ? 'board unavailable' : 'validation failed';
+    console.warn(`[worker] Could not validate ATS board; skipping this board and continuing (${row.provider}/${row.board_identifier}; HTTP ${status}; not retrying (${reason})): ${(errorMessage || 'Board returned no successful response').slice(0, 300)}`);
   }
   await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2,
-    status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN 'rejected' ELSE 'candidate' END,
-    next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN now() ELSE now() + interval '1 hour' END,
-    last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid || permanentlyUnavailable ? null : errorMessage ?? `HTTP ${status}`]);
+    status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' ELSE 'rejected' END,
+    next_validation_at=now(), last_error=CASE WHEN $2 BETWEEN 200 AND 299 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, rejected ? errorMessage ?? `HTTP ${status}` : null]);
   if (valid) {
     try { await importCandidate(row); }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await pool.query(`UPDATE listing_discovery_candidates SET status='candidate', next_validation_at=now()+interval '1 hour', last_error=$2, updated_at=now() WHERE id=$1`, [row.id, message]);
+      await pool.query(`UPDATE listing_discovery_candidates SET status='rejected', next_validation_at=now(), last_error=$2, updated_at=now() WHERE id=$1`, [row.id, message]);
       throw error;
     }
   }
@@ -259,6 +258,12 @@ async function runDiscoveryCycle() {
 
 export async function startListingDiscovery() {
   console.warn('[worker] ATS board upload validation enabled; no archive scraping; queue poll every 15000ms');
+  const settled = await pool.query(`UPDATE listing_discovery_candidates SET status='rejected', next_validation_at=now(),
+    last_error=COALESCE(last_error, 'Validation retries disabled'), updated_at=now()
+    WHERE status='candidate' AND validation_attempts > 0`);
+  if (settled.rowCount) console.warn(`[worker] ATS discovery: rejected ${settled.rowCount} previously attempted candidate(s); validation retries are disabled`);
+  await pool.query(`UPDATE listing_discovery_jobs SET cursor=COALESCE(cursor,'{}'::jsonb) || jsonb_build_object('nextValidationAt',now()), updated_at=now()
+    WHERE status='queued' AND cursor->>'phase'='waiting_validation'`);
   const recovered = await pool.query(`UPDATE listing_discovery_jobs
     SET status='queued', cursor=(COALESCE(cursor,'{}'::jsonb) - 'currentProvider' - 'retryAt') || '{"phase":"validating"}'::jsonb, updated_at=now()
     WHERE status='running' RETURNING id`);
