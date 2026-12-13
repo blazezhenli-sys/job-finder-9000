@@ -7,7 +7,7 @@ export type EmployerRow = { id: string; name: string; website: string; verified_
 type BoardIdentityInput = {
   boardId?: string;
   currentEmployerId?: string | null;
-  provider: Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever'>;
+  provider: AtsProvider;
   boardIdentifier: string;
   identity: CompanyIdentity;
   provisionalName?: string;
