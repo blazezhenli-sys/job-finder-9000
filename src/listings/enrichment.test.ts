@@ -13,9 +13,10 @@ describe('company social enrichment', () => {
 
   it('extracts homepage and successful linked-page emails while preserving failed-page history boundaries', async () => {
     const originalFetch = globalThis.fetch;
+    const searchUrls: string[] = [];
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes('/search?') && url.includes('format=json')) return Response.json({ results: [] });
+      if (url.includes('/search?') && url.includes('format=json')) { searchUrls.push(url); return Response.json({ results: [] }); }
       if (url.endsWith('/about')) return new Response('unavailable', { status: 503, headers: { 'content-type': 'text/html' } });
       if (url.endsWith('/contact')) return new Response('<p>contact@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
       return new Response('<a href="/contact">Contact</a><a href="/about">About</a><p>hello@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
@@ -25,6 +26,8 @@ describe('company social enrichment', () => {
       expect(enrichment.emails.map((email) => email.email)).toEqual(['contact@example.com', 'hello@example.com']);
       expect(enrichment.pagesFetched).toBe(2);
       expect(enrichment.scannedEmailPageUrls).toEqual(['https://example.com/', 'https://example.com/contact']);
+      expect(searchUrls).toHaveLength(10);
+      expect(searchUrls.every((url) => new URL(url).searchParams.get('engines') === 'yahoo')).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
     }

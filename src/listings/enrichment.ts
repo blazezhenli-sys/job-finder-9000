@@ -175,6 +175,7 @@ async function searchCompanySocials(companyName: string, companyDomain: string):
     const searchUrl = new URL('/search', `${config.searxngBaseUrl}/`);
     searchUrl.searchParams.set('q', query);
     searchUrl.searchParams.set('format', 'json');
+    searchUrl.searchParams.set('engines', 'yahoo');
     const sourceUrl = searchUrl.href;
     try {
       const response = await fetch(sourceUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
