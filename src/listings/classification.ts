@@ -1,13 +1,18 @@
 import { pool } from '../db.js';
 import type { AtsProvider, NormalizedJobListing } from '../types.js';
 
-export const LISTING_CLASSIFICATION_VERSION = 2;
+export const LISTING_CLASSIFICATION_VERSION = 3;
 
 export const jobCategoryLabels: Record<string, string> = {
   software_engineering: 'Software engineering',
   it_infrastructure: 'IT / infrastructure',
   data_analytics: 'Data / analytics',
   healthcare: 'Healthcare',
+  ai_safety: 'AI safety / evaluation',
+  data_annotation: 'Data annotation',
+  field_operations: 'Field operations',
+  trades_maintenance: 'Trades / maintenance',
+  gaming_entertainment: 'Gaming / entertainment',
   transportation_logistics: 'Transportation / logistics',
   travel_hospitality: 'Travel / hospitality',
   facilities: 'Facilities',
@@ -124,12 +129,17 @@ export function classifyJobCategory(listing: ListingText, specialties = classify
   if (specialties.includes('infrastructure_devops') || specialties.includes('platform_infrastructure')) return 'it_infrastructure';
   if (specialties.includes('data_engineering') || specialties.includes('machine_learning_ai')) return 'data_analytics';
   const domainPatterns: Array<[string, RegExp]> = [
-    ['healthcare', /\b(registered nurse|nurse practitioner|nursing|psychiatric|mental health|behavior technician|registered behavior technician|\brbt\b|care manager|caregiver|auxiliaire de vie|physician|clinical|patient care|medical assistant)\b/i],
-    ['transportation_logistics', /\b(cdl|owner operator|truck driver|over the road|\botr\b|traffic management|delivery driver|fleet|logistics|transportation)\b/i],
-    ['travel_hospitality', /\b(travel specialist|travel assistance|travel assistant|travel consultant|travel advisor|travel agent|tourism|hospitality|servicio al cliente en viajes|representante de servicio al cliente en viajes)\b/i],
+    ['healthcare', /\b(registered nurse|nurse practitioner|nursing|psychiatric|psychiatrist|mental health|behavior technician|registered behavior technician|\brbt\b|\bbcba\b|behavior analyst|care manager|caregiver|auxiliaire de vie|aide à domicile|physician|clinical|patient care|medical assistant|\bcna\b|physical therapist|occupational therapist|dental hygienist|social worker|lcsw)\b/i],
+    ['ai_safety', /\b(ai safety|ai safety practitioner|ai safety specialist|expert evaluator)\b/i],
+    ['data_annotation', /\b(data annotation|annotation expert|annotation specialist|transcription and annotation|pdf annotation|document annotation|bengali document specialist)\b/i],
+    ['field_operations', /\b(mapping data collection|mobile mapping|field data collection|data collector|surveyor|field projects)\b/i],
+    ['trades_maintenance', /\b(heavy equipment (field |shop )?technician|heavy equipment mechanic|mechanical fitter|gmp technician|floor technician|maintenance mechanic)\b/i],
+    ['gaming_entertainment', /\b(game presenter|casino dealer|live dealer)\b/i],
+    ['transportation_logistics', /\b(cdl|owner operator|truck driver|over the road|\botr\b|traffic management|streetworks|delivery driver|\bdriver\b|fleet|inventory|logistics|transportation)\b/i],
+    ['travel_hospitality', /\b(travel specialist|travel assistance|travel assistant|travel consultant|travel advisor|travel agent|tourism|hospitality|servicio al cliente en viajes|representante de servicio al cliente en viajes|kitchen staff|cook|service staff|housekeeper|housekeeping)\b/i],
     ['facilities', /\b(custodian|custodial|janitor|janitorial|cleaner|housekeeping|facilities maintenance)\b/i],
-    ['retail', /\b(merchandiser|merchandising|retail associate|retail sales|store associate|visual merchandising)\b/i],
-    ['fitness_recreation', /\b(fitness instructor|group fitness|personal trainer|recreation instructor|lifeguard)\b/i]
+    ['retail', /\b(merchandiser|merchandising|retail associate|retail sales|retail support|store associate|visual merchandising|meatcutter|cashier)\b/i],
+    ['fitness_recreation', /\b(fitness instructor|group fitness|personal trainer|personal training manager|recreation instructor|lifeguard|soccer coach|youth soccer coach)\b/i]
   ];
   const domainCategory = domainPatterns.find(([, pattern]) => pattern.test(text))?.[0];
   if (domainCategory) return domainCategory;
@@ -138,9 +148,9 @@ export function classifyJobCategory(listing: ListingText, specialties = classify
     ['design', /\b(ux|ui designer|visual designer|design lead|user researcher)\b/i],
     ['sales', /\b(sales|account executive|business development|sales development)\b/i],
     ['marketing', /\b(marketing|seo|content strategist|growth marketer|brand)\b/i],
-    ['operations', /\b(operations|data entry|program manager|project manager|recruiter|people operations|human resources)\b/i],
-    ['finance', /\b(finance|accounting|controller|bookkeeper|financial analyst)\b/i],
-    ['customer_support', /\b(customer support|customer service|customer success|technical support|help desk|[a-z-]+-speaking agent)\b/i],
+    ['operations', /\b(operations|data entry|program manager|project manager|service delivery manager|executive assistant|receptionist|wedding coordinator|managing director|recruiter|people operations|human resources)\b/i],
+    ['finance', /\b(finance|accounting|controller|bookkeeper|financial analyst|financial consultant)\b/i],
+    ['customer_support', /\b(customer support|customer service|customer success|technical support|help desk|[a-z-]+-speaking agent|conseiller clientèle)\b/i],
     ['data_analytics', /\b(data analyst|data science|data scientist|analytics|business intelligence)\b/i]
   ];
   return patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? (text.trim() ? 'other' : 'unknown');
