@@ -309,7 +309,7 @@ function publicHttpUrl(value: string): URL {
   return parsed;
 }
 
-async function readLimitedBody(response: Response, maxBytes = 2_000_000): Promise<string> {
+async function readLimitedBody(response: Response, maxBytes = 5_000_000): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -318,7 +318,7 @@ async function readLimitedBody(response: Response, maxBytes = 2_000_000): Promis
     const next = await reader.read();
     if (next.done) break;
     total += next.value.byteLength;
-    if (total > maxBytes) { await reader.cancel(); throw new Error('Company homepage exceeded the 2 MB limit'); }
+    if (total > maxBytes) { await reader.cancel(); throw new Error('Company homepage exceeded the 5 MB limit'); }
     chunks.push(next.value);
   }
   return new TextDecoder().decode(Buffer.concat(chunks));
