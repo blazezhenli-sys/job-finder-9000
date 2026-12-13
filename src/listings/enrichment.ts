@@ -1,5 +1,4 @@
 import { isIP } from 'node:net';
-import { search as searchDuckDuckGo } from 'duck-duck-scrape';
 import { config } from '../config.js';
 import { extractEmails, type EmailObservation } from './emails.js';
 
@@ -157,10 +156,10 @@ export function companySocialSearchQuery(platform: SocialPlatform, companyName: 
   return `site:${site} ${identity}`.trim();
 }
 
-export function mapDuckDuckGoSocialResults(results: Array<{ url: string }>, platform: SocialPlatform, sourceUrl: string): SocialLink[] {
+export function mapSearxngSocialResults(results: Array<{ url?: unknown }>, platform: SocialPlatform, sourceUrl: string): SocialLink[] {
   const found = new Map<string, SocialLink>();
   for (const result of results) {
-    const normalized = normalizeSocialUrl(result.url, sourceUrl);
+    const normalized = normalizeSocialUrl(typeof result.url === 'string' ? result.url : '', sourceUrl);
     if (!normalized || socialPlatform(normalized) !== platform) continue;
     const link = { platform, profileUrl: normalized, sourceUrl };
     found.set(normalized, link);
@@ -173,10 +172,16 @@ async function searchCompanySocials(companyName: string, companyDomain: string):
   const failures: string[] = [];
   for (const [platform] of socialSearchSites) {
     const query = companySocialSearchQuery(platform, companyName, companyDomain);
-    const sourceUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
+    const searchUrl = new URL('/search', `${config.searxngBaseUrl}/`);
+    searchUrl.searchParams.set('q', query);
+    searchUrl.searchParams.set('format', 'json');
+    const sourceUrl = searchUrl.href;
     try {
-      const response = await searchDuckDuckGo(query, { locale: 'en-us', region: 'wt-wt' });
-      for (const link of mapDuckDuckGoSocialResults(response.results, platform, sourceUrl)) links.set(`${link.platform}:${link.profileUrl}`, link);
+      const response = await fetch(sourceUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
+      const payload = await response.json() as { results?: Array<{ url?: unknown }> };
+      if (!Array.isArray(payload.results)) throw new Error('SearXNG response did not contain a results array');
+      for (const link of mapSearxngSocialResults(payload.results, platform, sourceUrl)) links.set(`${link.platform}:${link.profileUrl}`, link);
     } catch (error) {
       failures.push(`${platform}: ${error instanceof Error ? error.message : String(error)}`);
     }

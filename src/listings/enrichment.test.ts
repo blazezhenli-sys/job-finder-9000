@@ -1,7 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapDuckDuckGoSocialResults } from './enrichment.js';
-
-vi.mock('duck-duck-scrape', () => ({ search: vi.fn(async () => ({ results: [] })) }));
+import { describe, expect, it } from 'vitest';
+import { companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapSearxngSocialResults } from './enrichment.js';
 
 describe('company social enrichment', () => {
   it('selects bounded relevant same-site pages and excludes external links', () => {
@@ -17,6 +15,7 @@ describe('company social enrichment', () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
+      if (url.includes('/search?') && url.includes('format=json')) return Response.json({ results: [] });
       if (url.endsWith('/about')) return new Response('unavailable', { status: 503, headers: { 'content-type': 'text/html' } });
       if (url.endsWith('/contact')) return new Response('<p>contact@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
       return new Response('<a href="/contact">Contact</a><a href="/about">About</a><p>hello@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
@@ -31,17 +30,17 @@ describe('company social enrichment', () => {
     }
   });
 
-  it('builds company identity queries and accepts only matching platform profiles from DDG results', () => {
+  it('builds company identity queries and accepts only matching platform profiles from SearXNG results', () => {
     expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" "acme.com"');
-    const sourceUrl = 'https://duckduckgo.com/?q=acme';
-    expect(mapDuckDuckGoSocialResults([
+    const sourceUrl = 'http://localhost:8080/search?q=acme&format=json';
+    expect(mapSearxngSocialResults([
       { url: 'https://www.linkedin.com/company/acme/about?trk=search' },
       { url: 'https://www.linkedin.com/in/person' },
       { url: 'https://example.com/company/acme' }
     ], 'linkedin', sourceUrl)).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/acme', sourceUrl }
     ]);
-    expect(mapDuckDuckGoSocialResults([], 'x', sourceUrl)).toEqual([]);
+    expect(mapSearxngSocialResults([], 'x', sourceUrl)).toEqual([]);
   });
 
   it('extracts explicit social profiles from JSON-LD and HTML links', () => {

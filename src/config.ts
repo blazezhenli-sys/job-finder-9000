@@ -58,6 +58,7 @@ export const config = {
   listingsPollConcurrency: 1,
   enableEmailExtraction: bool(process.env.ENABLE_EMAIL_EXTRACTION, false),
   enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
+  searxngBaseUrl: (process.env.SEARXNG_BASE_URL ?? 'http://localhost:8080').replace(/\/$/, ''),
   companyEnrichmentIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.COMPANY_ENRICHMENT_INTERVAL_MS, minimumPollIntervalMs)),
   companyEnrichmentConcurrency: 1,
   enableCompanySocialActivity: bool(process.env.ENABLE_COMPANY_SOCIAL_ACTIVITY, true),
