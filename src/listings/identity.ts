@@ -473,3 +473,21 @@ export async function resolveWorkdayBoardIdentity(identifier: string, listings: 
     return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
   }
 }
+
+export async function resolveBambooHrBoardIdentity(identifier: string, listings: NormalizedJobListing[] = [], fallbackName = ''): Promise<CompanyIdentity> {
+  const fromListings = identityFromListings(listings);
+  try {
+    const response = await fetch(`https://${encodeURIComponent(identifier)}.bamboohr.com/careers`, {
+      headers: { Accept: 'text/html', 'User-Agent': 'hiring-signal-discovery-identity/0.1' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (!response.ok) return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+    const html = await response.text();
+    const pageIdentity = identityFromAtsHtml(html, 'bamboohr');
+    const merged = mergeCompanyIdentities(fromListings, pageIdentity);
+    const name = merged.name || fallbackName;
+    return { ...merged, ...(name ? { name } : {}), confidence: merged.confidence === 'unknown' && name ? 'low' : merged.confidence };
+  } catch {
+    return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+  }
+}
