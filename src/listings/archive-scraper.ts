@@ -500,7 +500,11 @@ async function validateCandidate(row: { id: string; provider: DiscoveryProvider;
     status = matchedStatus ? Number(matchedStatus[1]) : 0;
   }
   const valid = status >= 200 && status < 300;
-  await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2, status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=404 THEN 'rejected' ELSE 'candidate' END, next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN now() ELSE now() + interval '1 hour' END, last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=404 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid ? null : errorMessage ?? `HTTP ${status}`]);
+  const permanentlyUnavailable = status === 401 || status === 403 || status === 404 || (status >= 300 && status < 400);
+  await pool.query(`UPDATE listing_discovery_candidates SET validation_attempts=validation_attempts+1, last_validation_at=now(), last_validation_status=$2,
+    status=CASE WHEN $2 BETWEEN 200 AND 299 THEN 'validated' WHEN $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN 'rejected' ELSE 'candidate' END,
+    next_validation_at=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN now() ELSE now() + interval '1 hour' END,
+    last_error=CASE WHEN $2 BETWEEN 200 AND 299 OR $2=401 OR $2=403 OR $2=404 OR $2 BETWEEN 300 AND 399 THEN NULL ELSE $3 END, updated_at=now() WHERE id=$1`, [row.id, status, valid || permanentlyUnavailable ? null : errorMessage ?? `HTTP ${status}`]);
   if (valid) await importCandidate(row);
   return valid;
 }
