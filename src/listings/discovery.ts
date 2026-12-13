@@ -2,7 +2,7 @@ import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
 import type { AtsProvider } from '../types.js';
 import { fetchAtsBoard } from './ats.js';
-import { resolveAtsBoardIdentity } from './identity.js';
+import { resolveAtsBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
 import { ensureEmployerForBoard } from './employer-resolution.js';
 
 export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
@@ -153,8 +153,11 @@ export function parseBoardUpload(contents: string, filename = ''): UploadCandida
 }
 
 async function importCandidate(row: { id: string; provider: DiscoveryProvider; board_identifier: string; board_url: string; employer_name: string; discovery_source: string }) {
-  const provider = row.provider as 'greenhouse' | 'ashby' | 'lever';
-  const identity = ['greenhouse', 'ashby', 'lever'].includes(row.provider) ? await resolveAtsBoardIdentity(provider, row.board_identifier, [], row.employer_name) : { name: row.employer_name, confidence: 'low' as const, sources: [], evidence: {} };
+  const provider = row.provider;
+  const identity = ['greenhouse', 'ashby', 'lever'].includes(provider)
+    ? await resolveAtsBoardIdentity(provider as 'greenhouse' | 'ashby' | 'lever', row.board_identifier, [], row.employer_name)
+    : provider === 'workday' ? await resolveWorkdayBoardIdentity(row.board_identifier, [], row.employer_name)
+      : { name: row.employer_name, confidence: 'low' as const, sources: [], evidence: {} };
   await withTransaction(async (client) => {
     const existing = await client.query('SELECT id, employer_id FROM job_boards WHERE provider=$1 AND board_identifier=$2', [row.provider, row.board_identifier]);
     const employerId = await ensureEmployerForBoard(client, { currentEmployerId: existing.rows[0]?.employer_id ?? null, provider, boardIdentifier: row.board_identifier, identity, provisionalName: row.employer_name || row.board_identifier });
