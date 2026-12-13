@@ -170,11 +170,30 @@ export function companySocialSearchQuery(platform: SocialPlatform, companyName: 
   return `site:${site} ${identity}`.trim();
 }
 
-export function mapSearxngSocialResults(results: Array<{ url?: unknown }>, platform: SocialPlatform, sourceUrl: string): SocialLink[] {
+function normalizedName(value: string): string { return value.toLowerCase().replace(/[^a-z0-9]+/g, ''); }
+
+function isRelevantCompanyResult(title: string, companyName: string, companyDomain: string): boolean {
+  const cleanTitle = title.replace(/\s*[|–-]\s*(?:LinkedIn|Facebook|Instagram|YouTube|TikTok|X|Twitter)\s*$/i, '').trim();
+  const titleKey = normalizedName(cleanTitle);
+  if (!titleKey) return false;
+  const aliases = [...companyName.matchAll(/\(([^)]+)\)/g)].map((match) => match[1]);
+  const domainBrand = companyDomain.split('.')[0]?.replace(/-/g, '') ?? '';
+  const directNames = [companyName, ...aliases, domainBrand].map(normalizedName).filter((value) => value.length >= 3);
+  if (directNames.some((name) => titleKey === name || titleKey.includes(name))) return true;
+
+  const ignored = new Set(['company', 'limited', 'incorporated', 'inc', 'llc', 'ltd', 'corp', 'corporation', 'group', 'the', 'and', 'for', 'of']);
+  const nameTokens = companyName.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 3 && !ignored.has(token)) ?? [];
+  const titleTokens = new Set(cleanTitle.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+  const matchedTokens = new Set(nameTokens.filter((token) => titleTokens.has(token)));
+  const requiredMatches = nameTokens.length > 1 ? 2 : 1;
+  return matchedTokens.size >= requiredMatches;
+}
+
+export function mapSearxngSocialResults(results: Array<{ url?: unknown; title?: unknown }>, platform: SocialPlatform, sourceUrl: string, companyName: string, companyDomain: string): SocialLink[] {
   const found = new Map<string, SocialLink>();
   for (const result of results) {
     const normalized = normalizeSocialUrl(typeof result.url === 'string' ? result.url : '', sourceUrl);
-    if (!normalized || socialPlatform(normalized) !== platform) continue;
+    if (!normalized || socialPlatform(normalized) !== platform || !isRelevantCompanyResult(typeof result.title === 'string' ? result.title : '', companyName, companyDomain)) continue;
     const link = { platform, profileUrl: normalized, sourceUrl };
     found.set(normalized, link);
   }
@@ -194,9 +213,9 @@ async function searchCompanySocials(companyName: string, companyDomain: string):
     try {
       const response = await fetch(sourceUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
-      const payload = await response.json() as { results?: Array<{ url?: unknown }> };
+      const payload = await response.json() as { results?: Array<{ url?: unknown; title?: unknown }> };
       if (!Array.isArray(payload.results)) throw new Error('SearXNG response did not contain a results array');
-      for (const link of mapSearxngSocialResults(payload.results, platform, sourceUrl)) links.set(`${link.platform}:${link.profileUrl}`, link);
+      for (const link of mapSearxngSocialResults(payload.results, platform, sourceUrl, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
     } catch (error) {
       failures.push(`${platform}: ${error instanceof Error ? error.message : String(error)}`);
     }

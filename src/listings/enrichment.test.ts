@@ -42,13 +42,24 @@ describe('company social enrichment', () => {
     expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" "acme.com"');
     const sourceUrl = 'http://localhost:8080/search?q=acme&format=json';
     expect(mapSearxngSocialResults([
-      { url: 'https://www.linkedin.com/company/acme/about?trk=search' },
-      { url: 'https://www.linkedin.com/in/person' },
-      { url: 'https://example.com/company/acme' }
-    ], 'linkedin', sourceUrl)).toEqual([
+      { title: 'Acme | LinkedIn', url: 'https://www.linkedin.com/company/acme/about?trk=search' },
+      { title: 'Person | LinkedIn', url: 'https://www.linkedin.com/in/person' },
+      { title: 'Acme', url: 'https://example.com/company/acme' }
+    ], 'linkedin', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/acme', sourceUrl }
     ]);
-    expect(mapSearxngSocialResults([], 'x', sourceUrl)).toEqual([]);
+    expect(mapSearxngSocialResults([], 'x', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([]);
+  });
+
+  it('rejects unrelated company profiles returned for short company names', () => {
+    const sourceUrl = 'http://localhost:8080/search?q=8am&format=json';
+    expect(mapSearxngSocialResults([
+      { title: '8am | LinkedIn', url: 'https://www.linkedin.com/company/weare8am/' },
+      { title: 'SuperScout | LinkedIn', url: 'https://www.linkedin.com/company/superscout/' },
+      { title: 'Navigate Legal Search | LinkedIn', url: 'https://www.linkedin.com/company/navigate-legal-search/' }
+    ], 'linkedin', sourceUrl, '8am', '8am.com')).toEqual([
+      { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/weare8am', sourceUrl }
+    ]);
   });
 
   it('extracts explicit social profiles from JSON-LD and HTML links', () => {
