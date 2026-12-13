@@ -514,3 +514,34 @@ export async function resolveManatalBoardIdentity(identifier: string, listings: 
     return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
   }
 }
+
+export async function resolveHtmlBoardIdentity(provider: AtsProvider, boardUrl: string, listings: NormalizedJobListing[] = [], fallbackName = ''): Promise<CompanyIdentity> {
+  const fromListings = identityFromListings(listings);
+  try {
+    const response = await fetch(boardUrl, {
+      headers: { Accept: 'text/html', 'User-Agent': 'hiring-signal-discovery-identity/0.1' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    const page = response.ok ? identityFromAtsHtml(await response.text(), provider) : { confidence: 'unknown' as const, sources: [], evidence: {} };
+    const merged = mergeCompanyIdentities(fromListings, page);
+    const name = merged.name || fallbackName;
+    return { ...merged, ...(name ? { name } : {}), confidence: merged.confidence === 'unknown' && name ? 'low' : merged.confidence };
+  } catch {
+    return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+  }
+}
+
+export async function resolveWorkableBoardIdentity(identifier: string, listings: NormalizedJobListing[] = [], fallbackName = ''): Promise<CompanyIdentity> {
+  const fromListings = identityFromListings(listings);
+  try {
+    const response = await fetch(`https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(identifier)}`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'hiring-signal-discovery-identity/0.1' },
+      signal: AbortSignal.timeout(15_000)
+    });
+    const payload = response.ok ? record(await response.json()) : undefined;
+    const name = text(payload?.name) || fromListings.name || fallbackName;
+    return { ...fromListings, ...(name ? { name } : {}), confidence: fromListings.domain ? fromListings.confidence : name ? 'medium' : 'unknown', sources: [...new Set([...fromListings.sources, ...(payload?.name ? ['ats_board_page'] : [])])], evidence: { ...fromListings.evidence, ...(payload?.name ? { workableAccount: identifier } : {}) } };
+  } catch {
+    return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+  }
+}

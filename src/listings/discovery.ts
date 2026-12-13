@@ -2,7 +2,7 @@ import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
 import type { AtsProvider } from '../types.js';
 import { fetchAtsBoard } from './ats.js';
-import { resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveManatalBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
+import { resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveHtmlBoardIdentity, resolveManatalBoardIdentity, resolveWorkableBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
 import { ensureEmployerForBoard } from './employer-resolution.js';
 
 export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
@@ -159,6 +159,10 @@ async function importCandidate(row: { id: string; provider: DiscoveryProvider; b
     : provider === 'workday' ? await resolveWorkdayBoardIdentity(row.board_identifier, [], row.employer_name)
       : provider === 'bamboohr' ? await resolveBambooHrBoardIdentity(row.board_identifier, [], row.employer_name)
       : provider === 'manatal' ? await resolveManatalBoardIdentity(row.board_identifier, [], row.employer_name)
+      : provider === 'workable' ? await resolveWorkableBoardIdentity(row.board_identifier, [], row.employer_name)
+      : provider === 'jazzhr' ? await resolveHtmlBoardIdentity(provider, `https://${row.board_identifier}/apply`, [], row.employer_name)
+      : provider === 'zoho_recruit' ? await resolveHtmlBoardIdentity(provider, `https://${row.board_identifier}/jobs/Careers`, [], row.employer_name)
+      : provider === 'successfactors' ? await resolveHtmlBoardIdentity(provider, row.board_identifier, [], row.employer_name)
       : { name: row.employer_name, confidence: 'low' as const, sources: [], evidence: {} };
   await withTransaction(async (client) => {
     const existing = await client.query('SELECT id, employer_id FROM job_boards WHERE provider=$1 AND board_identifier=$2', [row.provider, row.board_identifier]);
