@@ -8,7 +8,7 @@ describe('listing market classification', () => {
     expect(result.primarySpecialty).toBe('backend_api');
     expect(result.engineeringSpecialties).toContain('backend_api');
     expect(result.technologies).toEqual(expect.arrayContaining(['typescript', 'postgresql', 'aws']));
-    expect(result.version).toBe(1);
+    expect(result.version).toBe(2);
   });
 
   it('does not treat ordinary prose as the Go language', () => {
