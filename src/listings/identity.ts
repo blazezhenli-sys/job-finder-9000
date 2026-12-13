@@ -456,17 +456,18 @@ export async function resolveWorkdayBoardIdentity(identifier: string, listings: 
     if (!response.ok) return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
     const html = await response.text();
     const description = metaValue(html, 'og:description');
+    const pageIdentity = identityFromAtsHtml(html, 'workday');
     const pageName = description.match(/^([^.!?]{1,80}?)\s+is\s+(?:the|a|an)\b/i)?.[1]?.trim() || '';
-    const name = pageName || fromListings.name || fallbackName;
+    const name = pageName || pageIdentity.name || fromListings.name || fallbackName;
     const normalizedName = normalizeCompanyName(name);
     const domains = [...description.matchAll(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi)].map((match) => normalizeCompanyDomain(match[0]));
-    const domain = domains.find((candidate) => candidate && normalizeCompanyName(candidate.split('.')[0]) === normalizedName) || fromListings.domain || '';
+    const domain = domains.find((candidate) => candidate && normalizeCompanyName(candidate.split('.')[0]) === normalizeCompanyName(pageName || name)) || pageIdentity.domain || fromListings.domain || '';
     return {
       ...(name ? { name } : {}),
-      ...(domain ? { domain, website: websiteForDomain(domain) } : fromListings.website ? { website: fromListings.website } : {}),
+      ...(domain ? { domain, website: websiteForDomain(domain) } : pageIdentity.website ? { domain: pageIdentity.domain, website: pageIdentity.website } : fromListings.website ? { domain: fromListings.domain, website: fromListings.website } : {}),
       confidence: domain && name ? 'high' : name ? 'medium' : fromListings.confidence,
-      sources: [...new Set([...fromListings.sources, ...(pageName || domain ? ['ats_board_page'] : [])])],
-      evidence: { workdayTenant: identifier.split('|')[1] || '', workdaySite: site, ...(domain ? { descriptionDomain: domain } : {}) }
+      sources: [...new Set([...fromListings.sources, ...pageIdentity.sources, ...(pageName || domain ? ['ats_board_page'] : [])])],
+      evidence: { ...pageIdentity.evidence, workdayTenant: identifier.split('|')[1] || '', workdaySite: site, ...(domain ? { descriptionDomain: domain } : {}) }
     };
   } catch {
     return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
