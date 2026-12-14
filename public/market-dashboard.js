@@ -374,6 +374,7 @@
   }
 
   async function loadDashboard() {
+    if (!document.querySelector('#view-market')?.classList.contains('active')) return;
     persist();
     const loading = document.querySelector('#market-dashboard-loading');
     loading.classList.remove('hidden');
