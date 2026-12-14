@@ -381,11 +381,10 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
     catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
   let searchResult: { links: SocialLink[]; error?: string } = { links: [] };
-  if (websiteValue) {
+  if (companyName.trim() || websiteValue) {
     try {
-      const parsedWebsite = publicHttpUrl(websiteValue);
-      const domain = parsedWebsite.hostname.replace(/^www\./i, '');
-      searchResult = await searchCompanySocials(companyName || domain, domain);
+      const domain = websiteValue ? publicHttpUrl(websiteValue).hostname.replace(/^www\./i, '') : '';
+      searchResult = await searchCompanySocials(companyName.trim() || domain, domain);
     } catch (error) { searchResult.error = error instanceof Error ? error.message : String(error); }
   }
   const socialLinks = searchResult.links.sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
@@ -415,6 +414,6 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
     }
   }
-  const socialSearchSucceeded = websiteValue ? !searchResult.error : linkedinStatus === 'fetched' || linkedinStatus === 'no_data';
+  const socialSearchSucceeded = companyName.trim() || websiteValue ? !searchResult.error : linkedinStatus === 'fetched' || linkedinStatus === 'no_data';
   return { socialLinks, socialSearchSucceeded, socialSearchError: searchResult.error, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }
