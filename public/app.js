@@ -333,6 +333,8 @@ function closeListingDrawer() { $('#drawer')?.classList.add('hidden'); }
 
 const navigationBaseShowView = showView;
 showView = function(view) {
+  const previous = document.querySelector('.view.active')?.id?.replace(/^view-/, '');
+  if (previous && previous !== view && !appNavigation.handlingRoute) cancelObsoleteNavigationFetches();
   navigationBaseShowView(view);
   if (appNavigation.handlingRoute) return;
   const route = navigationRoute();
@@ -418,7 +420,8 @@ async function applyNavigationRoute(initial = false) {
   restoreNavigationPosition(history.state);
 }
 if (!location.hash) nativeReplaceState({ view: 'listings', scrollY: 0 }, '', navigationUrl('#listings'));
-window.addEventListener('popstate', () => applyNavigationRoute().catch(console.error));
+window.addEventListener('popstate', () => { cancelObsoleteNavigationFetches(); applyNavigationRoute().catch(console.error); });
+window.addEventListener('pagehide', cancelObsoleteNavigationFetches);
 window.addEventListener('load', () => applyNavigationRoute(true).catch(console.error));
 
 const renderCompanyProfileWithBoardLinks = renderCompanyProfile;
