@@ -206,7 +206,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   let newCount = 0;
   let newEngineeringCount = 0;
   let engineeringCount = 0;
-  const missingCount = existing.rows.filter((row) => row.is_active && !observedIds.includes(row.provider_job_id as string)).length;
+  const missingCount = board.provider === 'linkedin' ? 0 : existing.rows.filter((row) => row.is_active && !observedIds.includes(row.provider_job_id as string)).length;
   const checkedAt = new Date();
   const changedListingIds = new Set<string>();
   await withTransaction(async (client) => {
@@ -290,21 +290,23 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       if (isNew && !baseline && notificationEligible(analysis, preferences)) await client.query('INSERT INTO listing_notifications (listing_id) VALUES ($1) ON CONFLICT (listing_id) DO NOTHING', [listingId]);
     }
     for (const row of existing.rows) {
-      if (row.is_active && !observedIds.includes(row.provider_job_id) && Number(row.consecutive_missing_checks) + 1 >= 3) {
+      if (board.provider !== 'linkedin' && row.is_active && !observedIds.includes(row.provider_job_id) && Number(row.consecutive_missing_checks) + 1 >= 3) {
         changedListingIds.add(row.id as string);
         await recordListingEvent(client, row.id, board.id, 'removed', checkedAt, null,
           { isActive: true, jobCategory: row.job_category, specialties: row.engineering_specialties, technologies: row.technologies, locationSignals: row.location_signals, remoteMode: row.remote_mode, employmentType: row.employment_type },
           { isActive: false, jobCategory: row.job_category, specialties: row.engineering_specialties, technologies: row.technologies, locationSignals: row.location_signals, remoteMode: row.remote_mode, employmentType: row.employment_type });
       }
     }
-    await client.query(`UPDATE job_listings SET consecutive_missing_checks=consecutive_missing_checks+1, is_active=CASE WHEN consecutive_missing_checks+1 >= 3 THEN false ELSE is_active END, updated_at=now()
-      WHERE board_id=$1 AND is_active=true AND NOT (provider_job_id = ANY($2::text[]))`, [board.id, observedIds]);
-    await client.query(`UPDATE job_listing_emails SET is_active=false, updated_at=now()
-      WHERE listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false)`, [board.id]);
-    await client.query(`UPDATE company_email_sources SET is_active=false, updated_at=now()
-      WHERE source_type='job_listing' AND listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false)`, [board.id]);
-    await client.query(`UPDATE company_emails AS e SET is_active=EXISTS (SELECT 1 FROM company_email_sources s WHERE s.company_email_id=e.id AND s.is_active)
-      WHERE e.id IN (SELECT company_email_id FROM company_email_sources WHERE listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false))`, [board.id]);
+    if (board.provider !== 'linkedin') {
+      await client.query(`UPDATE job_listings SET consecutive_missing_checks=consecutive_missing_checks+1, is_active=CASE WHEN consecutive_missing_checks+1 >= 3 THEN false ELSE is_active END, updated_at=now()
+        WHERE board_id=$1 AND is_active=true AND NOT (provider_job_id = ANY($2::text[]))`, [board.id, observedIds]);
+      await client.query(`UPDATE job_listing_emails SET is_active=false, updated_at=now()
+        WHERE listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false)`, [board.id]);
+      await client.query(`UPDATE company_email_sources SET is_active=false, updated_at=now()
+        WHERE source_type='job_listing' AND listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false)`, [board.id]);
+      await client.query(`UPDATE company_emails AS e SET is_active=EXISTS (SELECT 1 FROM company_email_sources s WHERE s.company_email_id=e.id AND s.is_active)
+        WHERE e.id IN (SELECT company_email_id FROM company_email_sources WHERE listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false))`, [board.id]);
+    }
     await client.query(`UPDATE job_boards SET initialized_at=COALESCE(initialized_at, now()), last_successful_poll=now(), last_attempted_poll=now(), last_new_listing_discovered=CASE WHEN $2 > 0 THEN now() ELSE last_new_listing_discovered END, consecutive_failure_count=0, last_error=NULL, updated_at=now() WHERE id=$1`, [board.id, newCount]);
     await client.query(`INSERT INTO listing_board_observations (board_id, listings_seen, active_engineering, new_listings, new_engineering, missing_listings) VALUES ($1,$2,$3,$4,$5,$6)`, [board.id, listings.length, engineeringCount, baseline ? 0 : newCount, baseline ? 0 : newEngineeringCount, missingCount]);
   });
