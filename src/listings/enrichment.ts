@@ -370,19 +370,24 @@ export async function fetchCompanySocialLinks(website: string): Promise<SocialLi
 export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = '', companyName = ''): Promise<CompanyEnrichment> {
   let homepage: { url: string; html: string } | undefined;
   let websiteError: string | undefined;
-  try { homepage = await fetchCompanyPage(website); }
-  catch (error) { websiteError = error instanceof Error ? error.message : String(error); }
+  const websiteValue = website.trim();
+  if (websiteValue) {
+    try { homepage = await fetchCompanyPage(websiteValue); }
+    catch (error) { websiteError = error instanceof Error ? error.message : String(error); }
+  }
   const pages: Array<{ url: string; html: string }> = homepage?.html ? [homepage] : [];
   if (homepage?.html) for (const pageUrl of extractRelevantPageUrls(homepage.html, homepage.url)) {
     try { const page = await fetchCompanyPage(pageUrl, homepage.url); if (page.html) pages.push(page); }
     catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
   let searchResult: { links: SocialLink[]; error?: string } = { links: [] };
-  try {
-    const parsedWebsite = publicHttpUrl(website);
-    const domain = parsedWebsite.hostname.replace(/^www\./i, '');
-    searchResult = await searchCompanySocials(companyName || domain, domain);
-  } catch (error) { searchResult.error = error instanceof Error ? error.message : String(error); }
+  if (websiteValue) {
+    try {
+      const parsedWebsite = publicHttpUrl(websiteValue);
+      const domain = parsedWebsite.hostname.replace(/^www\./i, '');
+      searchResult = await searchCompanySocials(companyName || domain, domain);
+    } catch (error) { searchResult.error = error instanceof Error ? error.message : String(error); }
+  }
   const socialLinks = searchResult.links.sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
   const emails = config.enableEmailExtraction
@@ -390,6 +395,7 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       .sort((a, b) => a.email.localeCompare(b.email) || a.sourceUrl.localeCompare(b.sourceUrl))
     : [];
   const linkedInPage = socialLinks.find((link) => link.platform === 'linkedin') ?? (knownLinkedInUrl ? { platform: 'linkedin' as const, profileUrl: knownLinkedInUrl, sourceUrl: website } : undefined);
+  if (linkedInPage && !socialLinks.some((link) => link.platform === 'linkedin' && link.profileUrl === linkedInPage.profileUrl)) socialLinks.push(linkedInPage);
   let companySize = 'unknown';
   let employeeCount: number | null = null;
   let companySizeRetryable = false;
@@ -409,5 +415,6 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
     }
   }
-  return { socialLinks, socialSearchSucceeded: !searchResult.error, socialSearchError: searchResult.error, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
+  const socialSearchSucceeded = websiteValue ? !searchResult.error : linkedinStatus === 'fetched' || linkedinStatus === 'no_data';
+  return { socialLinks, socialSearchSucceeded, socialSearchError: searchResult.error, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }

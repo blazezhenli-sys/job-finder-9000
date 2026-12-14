@@ -339,7 +339,9 @@ export class LinkedInAdapter implements AtsAdapter {
       const link = field('link'); const title = field('title'); const description = field('description');
       const dateValue = field('pubDate'); const publishedAt = dateValue ? new Date(dateValue) : null;
       const companyName = title.match(/^(.*?) is hiring /)?.[1] || '';
-      return { providerJobId: link.match(/-(\d+)\/?$/)?.[1] || link, companyName, title: title.replace(/^.*? is hiring /, ''), description, location: description.match(/Location: (.*?)\s*$/)?.[1] || '', remoteMode: workMode(description), applicationUrl: link, originalUrl: link, publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, updatedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, raw: { title, description, link } };
+      const companySlug = link.match(/-at-([a-z\d-]+)-(\d+)\/?(?:\?.*)?$/i)?.[1];
+      const companyLinkedInUrl = companySlug ? `https://www.linkedin.com/company/${companySlug}/` : '';
+      return { providerJobId: link.match(/-(\d+)\/?$/)?.[1] || link, companyName, title: title.replace(/^.*? is hiring /, ''), description, location: description.match(/Location: (.*?)\s*$/)?.[1] || '', remoteMode: workMode(description), applicationUrl: link, originalUrl: link, publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, updatedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null, raw: { title, description, link, companyLinkedInUrl } };
     }).filter((job) => job.title && job.providerJobId);
   }
 }

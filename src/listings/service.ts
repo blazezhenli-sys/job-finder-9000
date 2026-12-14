@@ -287,6 +287,13 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       if (board.provider === 'linkedin') {
         const companyEmployerId = await linkedinEmployerForListing(client, listing.companyName ?? '');
         if (companyEmployerId) await client.query('UPDATE job_listings SET employer_id=$1 WHERE id=$2 AND employer_id IS DISTINCT FROM $1', [companyEmployerId, listingId]);
+        const companyLinkedInUrl = listing.raw && typeof listing.raw === 'object' && !Array.isArray(listing.raw)
+          ? String((listing.raw as Record<string, unknown>).companyLinkedInUrl ?? '') : '';
+        if (companyEmployerId && /^https:\/\/www\.linkedin\.com\/company\/[a-z\d-]+\/?$/i.test(companyLinkedInUrl)) {
+          const socialLink = await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url) VALUES ($1,'linkedin',$2,$3)
+            ON CONFLICT (employer_id, platform, profile_url) DO NOTHING RETURNING id`, [companyEmployerId, companyLinkedInUrl, listing.originalUrl || listing.applicationUrl]);
+          if (socialLink.rows[0]) await client.query(`UPDATE employers SET social_enrichment_next_at=now(), company_size_next_attempt_at=now(), updated_at=now() WHERE id=$1`, [companyEmployerId]);
+        }
       }
       if (result.rows[0]) changedListingIds.add(listingId);
       if (config.enableEmailExtraction) await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
