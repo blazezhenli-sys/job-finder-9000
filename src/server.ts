@@ -385,14 +385,19 @@ app.get('/api/companies/:id', async (request, reply) => {
   const id = (request.params as { id: string }).id;
   const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
   if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
-  // Keep one company detail request from launching a burst of parallel database
-  // queries. Multiple simultaneous company loads can otherwise exhaust Postgres
-  // shared memory while it plans/runs parallel scans.
-  let queryQueue = Promise.resolve();
-  const companyQuery = (text: string, values: unknown[]) => {
-    const result = queryQueue.then(() => pool.query(text, values));
-    queryQueue = result.then(() => undefined, () => undefined);
-    return result;
+  // Bound per-request query fan-out: all-at-once can exhaust Postgres shared
+  // memory, while fully serial queries make a company page needlessly slow.
+  let activeCompanyQueries = 0;
+  const companyQueryWaiters: Array<() => void> = [];
+  const companyQuery = async (text: string, values: unknown[]) => {
+    if (activeCompanyQueries >= 2) await new Promise<void>((resolve) => companyQueryWaiters.push(resolve));
+    activeCompanyQueries++;
+    try { return await pool.query(text, values); }
+    finally {
+      const next = companyQueryWaiters.shift();
+      if (next) next();
+      else activeCompanyQueries--;
+    }
   };
   const [boards, summary, specialties, listings, activity, dailyActivity, storedSignals, events, socialLinks, socialActivity, emails] = await Promise.all([
     companyQuery(`SELECT b.*, b.current_role_count AS active_listing_count FROM job_boards b WHERE b.employer_id=$1 AND b.provider <> 'linkedin' ORDER BY b.status, b.provider, b.board_identifier`, [id]),
