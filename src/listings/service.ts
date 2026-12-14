@@ -43,10 +43,13 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
   const providerFilter = linkedInOnly ? "AND b.provider='linkedin'" : "AND b.provider <> 'linkedin'";
   const result = await pool.query(`SELECT b.*, e.name AS employer_name, e.website AS company_website,
-      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at
-    FROM job_boards b JOIN employers e ON e.id = b.employer_id WHERE b.status = 'active'
+      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at,
+      COALESCE(s.polling_interval_seconds, b.polling_interval_seconds) AS effective_polling_interval_seconds
+    FROM job_boards b JOIN employers e ON e.id = b.employer_id
+    LEFT JOIN linkedin_job_searches s ON s.board_id = b.id
+    WHERE b.status = 'active'
     ${providerFilter}
-    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (b.polling_interval_seconds * interval '1 second') <= now())
+    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (COALESCE(s.polling_interval_seconds, b.polling_interval_seconds) * interval '1 second') <= now())
     ORDER BY COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`);
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
@@ -54,7 +57,7 @@ async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
     provider: row.provider, boardIdentifier: row.board_identifier, boardUrl: row.board_url, status: row.status, discoverySource: row.discovery_source,
     firstDiscoveredAt: row.first_discovered_at, initializedAt: row.initialized_at, lastSuccessfulPoll: row.last_successful_poll,
     lastAttemptedPoll: row.last_attempted_poll, lastNewListingDiscovered: row.last_new_listing_discovered,
-    pollingIntervalSeconds: Number(row.polling_interval_seconds), consecutiveFailureCount: Number(row.consecutive_failure_count), lastError: row.last_error
+    pollingIntervalSeconds: Number(row.effective_polling_interval_seconds), consecutiveFailureCount: Number(row.consecutive_failure_count), lastError: row.last_error
   }));
 }
 
