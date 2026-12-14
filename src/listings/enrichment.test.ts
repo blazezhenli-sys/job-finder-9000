@@ -39,7 +39,7 @@ describe('company social enrichment', () => {
   });
 
   it('builds company identity queries and accepts only matching platform profiles from SearXNG results', () => {
-    expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" "acme.com"');
+    expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" acme.com');
     const sourceUrl = 'http://localhost:8080/search?q=acme&format=json';
     expect(mapSearxngSocialResults([
       { title: 'Acme | LinkedIn', url: 'https://www.linkedin.com/company/acme/about?trk=search' },
@@ -59,6 +59,16 @@ describe('company social enrichment', () => {
       { title: 'Navigate Legal Search | LinkedIn', url: 'https://www.linkedin.com/company/navigate-legal-search/' }
     ], 'linkedin', sourceUrl, '8am', '8am.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/weare8am', sourceUrl }
+    ]);
+  });
+
+  it('keeps the exact Finyard profile and rejects a similarly named firm', () => {
+    const sourceUrl = 'http://localhost:8080/search?q=finyard';
+    expect(mapSearxngSocialResults([
+      { title: 'Finyard - LinkedIn', url: 'https://www.linkedin.com/company/finyard' },
+      { title: 'Finyard Finansal Danışmanlık - LinkedIn', url: 'https://www.linkedin.com/company/finyardcomtr' }
+    ], 'linkedin', sourceUrl, 'Finyard', 'finyard.com')).toEqual([
+      { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/finyard', sourceUrl }
     ]);
   });
 

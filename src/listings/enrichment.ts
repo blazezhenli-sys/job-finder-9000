@@ -166,7 +166,7 @@ function normalizeSocialUrl(value: string, sourceUrl: string): string {
 export function companySocialSearchQuery(platform: SocialPlatform, companyName: string, companyDomain: string): string {
   const site = socialSearchSites.find(([candidate]) => candidate === platform)?.[1];
   if (!site) throw new Error(`Unsupported social platform: ${platform}`);
-  const identity = [companyName, companyDomain].filter(Boolean).map((value) => `"${value.replace(/["\\]/g, '')}"`).join(' ');
+  const identity = [companyName ? `"${companyName.replace(/["\\]/g, '')}"` : '', companyDomain.replace(/["\\]/g, '')].filter(Boolean).join(' ');
   return `site:${site} ${identity}`.trim();
 }
 
@@ -179,14 +179,14 @@ function isRelevantCompanyResult(title: string, companyName: string, companyDoma
   const aliases = [...companyName.matchAll(/\(([^)]+)\)/g)].map((match) => match[1]);
   const domainBrand = companyDomain.split('.')[0]?.replace(/-/g, '') ?? '';
   const directNames = [companyName, ...aliases, domainBrand].map(normalizedName).filter((value) => value.length >= 3);
-  if (directNames.some((name) => titleKey === name || titleKey.includes(name))) return true;
+  if (directNames.some((name) => titleKey === name)) return true;
 
   const ignored = new Set(['company', 'limited', 'incorporated', 'inc', 'llc', 'ltd', 'corp', 'corporation', 'group', 'the', 'and', 'for', 'of']);
   const nameTokens = companyName.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 3 && !ignored.has(token)) ?? [];
+  if (nameTokens.length <= 1) return false;
   const titleTokens = new Set(cleanTitle.toLowerCase().match(/[a-z0-9]+/g) ?? []);
   const matchedTokens = new Set(nameTokens.filter((token) => titleTokens.has(token)));
-  const requiredMatches = nameTokens.length > 1 ? 2 : 1;
-  return matchedTokens.size >= requiredMatches;
+  return matchedTokens.size >= 2;
 }
 
 export function mapSearxngSocialResults(results: Array<{ url?: unknown; title?: unknown }>, platform: SocialPlatform, sourceUrl: string, companyName: string, companyDomain: string): SocialLink[] {
