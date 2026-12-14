@@ -610,16 +610,27 @@ app.get('/api/listing-poll-tasks', async (request) => {
   const select = `SELECT t.*, e.id AS employer_id, b.provider, b.board_identifier, b.board_url, e.name AS employer_name,
       ROUND(EXTRACT(EPOCH FROM (COALESCE(t.completed_at, now()) - t.started_at)) * 1000)::int AS duration_ms`;
   const [active, history] = await Promise.all([
-    pool.query(`${select}, ROW_NUMBER() OVER (ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at)::int AS queue_position
-      FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id JOIN employers e ON e.id=b.employer_id
-      WHERE t.status IN ('queued', 'running') ${providerFilter}
-      ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at
-      LIMIT $1`, [activeLimit, ...providerParams]),
-    pool.query(`${select}
-      FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id JOIN employers e ON e.id=b.employer_id
-      WHERE t.status IN ('completed', 'failed') ${providerFilter}
-      ORDER BY t.completed_at DESC NULLS LAST
-      LIMIT $1`, [historyLimit, ...providerParams])
+    pool.query(`WITH page AS (
+        SELECT t.*, ROW_NUMBER() OVER (ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at)::int AS queue_position
+        FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id
+        WHERE t.status IN ('queued', 'running') ${providerFilter}
+        ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at
+        LIMIT $1
+      )
+      SELECT page.*, e.id AS employer_id, b.provider, b.board_identifier, b.board_url, e.name AS employer_name,
+        ROUND(EXTRACT(EPOCH FROM (COALESCE(page.completed_at, now()) - page.started_at)) * 1000)::int AS duration_ms
+      FROM page JOIN job_boards b ON b.id=page.board_id JOIN employers e ON e.id=b.employer_id
+      ORDER BY CASE page.status WHEN 'running' THEN 0 ELSE 1 END, page.queued_at`, [activeLimit, ...providerParams]),
+    pool.query(`WITH page AS (
+        SELECT t.* FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id
+        WHERE t.status IN ('completed', 'failed') ${providerFilter}
+        ORDER BY t.completed_at DESC NULLS LAST
+        LIMIT $1
+      )
+      SELECT page.*, e.id AS employer_id, b.provider, b.board_identifier, b.board_url, e.name AS employer_name,
+        ROUND(EXTRACT(EPOCH FROM (COALESCE(page.completed_at, now()) - page.started_at)) * 1000)::int AS duration_ms
+      FROM page JOIN job_boards b ON b.id=page.board_id JOIN employers e ON e.id=b.employer_id
+      ORDER BY page.completed_at DESC NULLS LAST`, [historyLimit, ...providerParams])
   ]);
   return { active: active.rows, history: history.rows, tasks: [...active.rows, ...history.rows] };
 });
