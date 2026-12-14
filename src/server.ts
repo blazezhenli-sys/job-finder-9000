@@ -344,10 +344,10 @@ app.get('/api/listing-departments', async (request) => {
 
 const companySorts: Record<string, string> = {
   name: 'lower(e.name) ASC',
-  engineering: 'active_listing_count DESC, lower(e.name) ASC',
+  engineering: 'COALESCE((SELECT sum(b.current_role_count) FROM job_boards b WHERE b.employer_id=e.id),0) DESC, lower(e.name) ASC',
   new: 'new_listings_7d DESC, lower(e.name) ASC',
   recent: 'latest_listing_date DESC NULLS LAST, lower(e.name) ASC',
-  score: `LEAST(100, active_listing_count * 3 + new_listings_7d * 10 + CASE WHEN latest_hiring_activity >= now() - interval '30 days' THEN 20 ELSE 0 END) DESC, lower(e.name) ASC`
+  score: `LEAST(100, COALESCE((SELECT sum(b.current_role_count) FROM job_boards b WHERE b.employer_id=e.id),0) * 3 + new_listings_7d * 10 + CASE WHEN latest_hiring_activity >= now() - interval '30 days' THEN 20 ELSE 0 END) DESC, lower(e.name) ASC`
 };
 
 app.get('/api/companies', async (request) => {
@@ -364,27 +364,10 @@ app.get('/api/companies', async (request) => {
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const offset = Math.max(0, Number(query.offset) || 0);
-  const select = `WITH metrics AS (
-    SELECT e.id,
-      (SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id) AS board_count,
-      (SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id AND b.status='active') AS active_board_count,
-      count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz))::int AS new_listings_7d,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz))::int AS new_listings_30d,
-      count(l.id) FILTER (WHERE l.is_active AND jsonb_array_length(l.engineering_specialties) > 0)::int AS active_engineering,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_7d,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_30d,
-      count(l.id) FILTER (WHERE l.is_active AND l.remote_mode='remote')::int AS remote_listing_count,
-      count(l.id) FILTER (WHERE l.is_active AND lower(l.employment_type) LIKE '%contract%')::int AS contract_listing_count,
-      max(l.last_observed_at) AS latest_hiring_activity,
-      max(COALESCE(l.source_updated_at, l.published_at)) FILTER (WHERE l.is_active) AS latest_listing_date,
-      COALESCE(array_agg(DISTINCT l.provider) FILTER (WHERE l.provider IS NOT NULL), '{}') AS providers
-    FROM employers e LEFT JOIN job_listings l ON (l.employer_id=e.id OR (l.employer_id IS NULL AND EXISTS (SELECT 1 FROM job_boards source_board WHERE source_board.id=l.board_id AND source_board.employer_id=e.id)))
-    GROUP BY e.id
-  )
+  const select = `WITH metrics AS (SELECT id, board_count, active_board_count, active_listing_count, new_listings_7d, new_listings_30d, active_engineering, new_engineering_7d, new_engineering_30d, remote_listing_count, contract_listing_count, latest_hiring_activity, latest_listing_date, providers FROM employers)
   SELECT e.id, e.name, e.website, e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_confidence, e.verified_domain, e.description, e.industry, e.headquarters, e.company_size, e.prospect_status, e.first_discovered_at, e.updated_at,
     metrics.board_count, metrics.active_board_count, metrics.active_listing_count, metrics.new_listings_7d, metrics.new_listings_30d, metrics.active_engineering, metrics.new_engineering_7d, metrics.new_engineering_30d, metrics.remote_listing_count, metrics.contract_listing_count, metrics.latest_hiring_activity, metrics.latest_listing_date, metrics.providers,
-    COALESCE((SELECT count(*)::int FROM company_emails ce WHERE ce.employer_id=e.id AND ce.is_active), 0)::int AS public_email_count
+    e.public_email_count
   FROM employers e JOIN metrics ON metrics.id=e.id ${where}`;
   const sort = companySorts[query.sort ?? ''] ?? companySorts.name;
   const result = await pool.query(`${select} ORDER BY ${sort} LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, limit, offset]);

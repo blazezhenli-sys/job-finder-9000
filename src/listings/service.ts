@@ -337,7 +337,34 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       await client.query(`UPDATE company_emails AS e SET is_active=EXISTS (SELECT 1 FROM company_email_sources s WHERE s.company_email_id=e.id AND s.is_active)
         WHERE e.id IN (SELECT company_email_id FROM company_email_sources WHERE listing_id IN (SELECT id FROM job_listings WHERE board_id=$1 AND is_active=false))`, [board.id]);
     }
-    await client.query(`UPDATE job_boards SET initialized_at=COALESCE(initialized_at, now()), last_successful_poll=now(), last_attempted_poll=now(), last_new_listing_discovered=CASE WHEN $2 > 0 THEN now() ELSE last_new_listing_discovered END, consecutive_failure_count=0, last_error=NULL, updated_at=now() WHERE id=$1`, [board.id, newCount]);
+    await client.query(`UPDATE employers e SET
+      board_count=(SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id),
+      active_board_count=(SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id AND b.status='active'),
+      active_listing_count=m.active_listing_count,
+      new_listings_7d=m.new_listings_7d, new_listings_30d=m.new_listings_30d,
+      active_engineering=m.active_engineering, new_engineering_7d=m.new_engineering_7d, new_engineering_30d=m.new_engineering_30d,
+      remote_listing_count=m.remote_listing_count, contract_listing_count=m.contract_listing_count,
+      latest_hiring_activity=m.latest_hiring_activity, latest_listing_date=m.latest_listing_date,
+      providers=m.providers,
+      public_email_count=(SELECT count(*)::int FROM company_emails ce WHERE ce.employer_id=e.id AND ce.is_active),
+      updated_at=now()
+      FROM LATERAL (
+        SELECT count(*) FILTER (WHERE l.is_active)::int AS active_listing_count,
+          count(*) FILTER (WHERE l.is_active AND l.first_observed_at >= now()-interval '7 days' AND l.first_observed_at > COALESCE(b.initialized_at,'-infinity'::timestamptz))::int AS new_listings_7d,
+          count(*) FILTER (WHERE l.is_active AND l.first_observed_at >= now()-interval '30 days' AND l.first_observed_at > COALESCE(b.initialized_at,'-infinity'::timestamptz))::int AS new_listings_30d,
+          count(*) FILTER (WHERE l.is_active AND jsonb_array_length(l.engineering_specialties)>0)::int AS active_engineering,
+          count(*) FILTER (WHERE l.is_active AND l.first_observed_at >= now()-interval '7 days' AND l.first_observed_at > COALESCE(b.initialized_at,'-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties)>0)::int AS new_engineering_7d,
+          count(*) FILTER (WHERE l.is_active AND l.first_observed_at >= now()-interval '30 days' AND l.first_observed_at > COALESCE(b.initialized_at,'-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties)>0)::int AS new_engineering_30d,
+          count(*) FILTER (WHERE l.is_active AND l.remote_mode='remote')::int AS remote_listing_count,
+          count(*) FILTER (WHERE l.is_active AND lower(l.employment_type) LIKE '%contract%')::int AS contract_listing_count,
+          max(l.last_observed_at) AS latest_hiring_activity,
+          max(COALESCE(l.source_updated_at,l.published_at)) FILTER (WHERE l.is_active) AS latest_listing_date,
+          COALESCE(array_agg(DISTINCT l.provider) FILTER (WHERE l.provider IS NOT NULL),'{}') AS providers
+        FROM job_listings l LEFT JOIN job_boards b ON b.id=l.board_id
+        WHERE COALESCE(l.employer_id,b.employer_id)=$1
+      ) m
+      WHERE e.id=$1`, [board.employerId]);
+    await client.query(`UPDATE job_boards SET current_role_count=(SELECT count(*)::int FROM job_listings WHERE board_id=$1 AND is_active), initialized_at=COALESCE(initialized_at, now()), last_successful_poll=now(), last_attempted_poll=now(), last_new_listing_discovered=CASE WHEN $2 > 0 THEN now() ELSE last_new_listing_discovered END, consecutive_failure_count=0, last_error=NULL, updated_at=now() WHERE id=$1`, [board.id, newCount]);
     await client.query(`INSERT INTO listing_board_observations (board_id, listings_seen, active_engineering, new_listings, new_engineering, missing_listings) VALUES ($1,$2,$3,$4,$5,$6)`, [board.id, listings.length, engineeringCount, baseline ? 0 : newCount, baseline ? 0 : newEngineeringCount, missingCount]);
   });
   if (changedListingIds.size) {

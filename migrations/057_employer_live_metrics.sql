@@ -1,0 +1,15 @@
+ALTER TABLE employers
+  ADD COLUMN IF NOT EXISTS board_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS active_board_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS active_listing_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS new_listings_7d integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS new_listings_30d integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS active_engineering integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS new_engineering_7d integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS new_engineering_30d integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS remote_listing_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS contract_listing_count integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS latest_hiring_activity timestamptz,
+  ADD COLUMN IF NOT EXISTS latest_listing_date timestamptz,
+  ADD COLUMN IF NOT EXISTS providers text[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS public_email_count integer NOT NULL DEFAULT 0;
