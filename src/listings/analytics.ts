@@ -98,7 +98,8 @@ export async function runDailyMarketSnapshot(snapshotDate = isoDate(new Date()))
         FROM dimensions GROUP BY dimension, dimension_value
         ON CONFLICT (snapshot_date, cohort, dimension, dimension_value) DO UPDATE SET active_listings=EXCLUDED.active_listings, employers=EXCLUDED.employers, new_listings=EXCLUDED.new_listings, removed_listings=EXCLUDED.removed_listings, remote_listings=EXCLUDED.remote_listings, contract_listings=EXCLUDED.contract_listings`, [snapshotDate, cohort]);
       await client.query(`WITH base AS (
-          SELECT l.*, b.employer_id, (l.first_observed_at::date=$1 AND l.first_observed_at > b.initialized_at) AS is_new
+          SELECT l.*, COALESCE(l.employer_id, b.employer_id) AS metrics_employer_id,
+            (l.first_observed_at::date=$1 AND l.first_observed_at > b.initialized_at) AS is_new
           FROM job_listings l JOIN job_boards b ON b.id=l.board_id
           WHERE l.is_active ${cohortFilter}
         ), removed AS (
