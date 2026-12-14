@@ -43,8 +43,19 @@ function boardFromUrl(value: string): Board | null {
     provider = 'jazzhr'; identifier = host; boardUrl = `https://${host}/apply`;
   } else if (host.endsWith('.zohorecruit.com')) {
     provider = 'zoho_recruit'; identifier = host; boardUrl = `https://${host}/jobs/Careers`;
-  } else if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (/^\/sfcareer\/jobreqcareer(?:\/|$)/i.test(url.pathname) || (/^\/career\/?$/i.test(url.pathname) && url.searchParams.has('company')))) {
-    provider = 'successfactors'; identifier = url.origin; boardUrl = url.origin;
+  } else if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (url.pathname.toLowerCase() === '/sfcareer/jobreqcareer' || url.pathname.toLowerCase() === '/career') && url.searchParams.get('career_ns')?.toLowerCase() === 'job_listing' && url.searchParams.has('company')) {
+    provider = 'successfactors';
+    const company = url.searchParams.get('company')!.trim();
+    if (!/^[a-z0-9_-]{2,80}$/i.test(company)) return null;
+    const site = url.searchParams.get('site')?.trim();
+    const locale = url.searchParams.get('rcm_site_locale') || url.searchParams.get('lang');
+    const listingUrl = new URL('/career', url.origin);
+    listingUrl.searchParams.set('career_ns', 'job_listing');
+    listingUrl.searchParams.set('company', company);
+    listingUrl.searchParams.set('navBarLevel', 'JOB_SEARCH');
+    if (site) listingUrl.searchParams.set('site', site);
+    if (locale) listingUrl.searchParams.set('rcm_site_locale', locale);
+    identifier = listingUrl.toString(); boardUrl = identifier;
   } else if (host === 'apply.workable.com') {
     provider = 'workable'; identifier = url.pathname.split('/').filter(Boolean)[0] ?? ''; boardUrl = `https://apply.workable.com/${identifier}`;
   } else if (host === 'careers-page.com') {
@@ -60,7 +71,7 @@ function boardFromUrl(value: string): Board | null {
   }
   if (!provider || !identifier || identifier.length > 300) return null;
   if (provider === 'ashby' && identifier.toLowerCase().startsWith('root.')) return null;
-  return { provider, board_identifier: identifier, board_url: boardUrl, employer_name: identifier, source_url: value };
+  return { provider, board_identifier: identifier, board_url: boardUrl, employer_name: provider === 'successfactors' ? new URL(identifier).searchParams.get('company') ?? identifier : identifier, source_url: value };
 }
 
 function retryDelay(attempt: number, retryAfter?: string | null) {

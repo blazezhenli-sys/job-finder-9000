@@ -43,7 +43,15 @@ export function extractAtsBoardFromUrl(value: string): (UploadCandidate & { sour
   if (host.endsWith('.bamboohr.com')) return { provider: 'bamboohr', identifier: host.split('.')[0], boardUrl: `https://${host}/careers`, employerName: '', sourceUrl: value, source: 'uploaded_file' };
   if (host.endsWith('.applytojob.com')) return { provider: 'jazzhr', identifier: host, boardUrl: `https://${host}/apply`, employerName: '', sourceUrl: value, source: 'uploaded_file' };
   if (host.endsWith('.zohorecruit.com')) return { provider: 'zoho_recruit', identifier: host, boardUrl: `https://${host}/jobs/Careers`, employerName: '', sourceUrl: value, source: 'uploaded_file' };
-  if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (/^\/sfcareer\/jobreqcareer(?:\/|$)/i.test(url.pathname) || (/^\/career\/?$/i.test(url.pathname) && url.searchParams.has('company')))) return { provider: 'successfactors', identifier: url.origin, boardUrl: url.origin, employerName: '', sourceUrl: value, source: 'uploaded_file' };
+  if (/^career\d+\.successfactors\.(?:com|eu)$/i.test(host) && (url.pathname.toLowerCase() === '/sfcareer/jobreqcareer' || url.pathname.toLowerCase() === '/career') && url.searchParams.get('career_ns')?.toLowerCase() === 'job_listing' && url.searchParams.has('company')) {
+    const company = url.searchParams.get('company')!.trim();
+    if (!/^[a-z0-9_-]{2,80}$/i.test(company)) return null;
+    const listingUrl = new URL('/career', url.origin);
+    listingUrl.searchParams.set('career_ns', 'job_listing'); listingUrl.searchParams.set('company', company); listingUrl.searchParams.set('navBarLevel', 'JOB_SEARCH');
+    const site = url.searchParams.get('site')?.trim(), locale = url.searchParams.get('rcm_site_locale') || url.searchParams.get('lang');
+    if (site) listingUrl.searchParams.set('site', site); if (locale) listingUrl.searchParams.set('rcm_site_locale', locale);
+    return { provider: 'successfactors', identifier: listingUrl.toString(), boardUrl: listingUrl.toString(), employerName: company, sourceUrl: value, source: 'uploaded_file' };
+  }
   if (host === 'apply.workable.com' && url.pathname.split('/').filter(Boolean)[0]) { const account = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'workable', identifier: account, boardUrl: `https://apply.workable.com/${account}`, employerName: '', sourceUrl: value, source: 'uploaded_file' }; }
   if (host === 'careers-page.com' && url.pathname.split('/').filter(Boolean)[0]) { const slug = url.pathname.split('/').filter(Boolean)[0]; return { provider: 'manatal', identifier: slug, boardUrl: `https://careers-page.com/${slug}`, employerName: '', sourceUrl: value, source: 'uploaded_file' }; }
   const provider = Object.entries(domains).find(([, hosts]) => hosts.some((domain) => host === domain || host.endsWith(`.${domain}`)))?.[0] as DiscoveryProvider | undefined;
