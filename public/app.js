@@ -357,6 +357,7 @@ loadCompanies = async function(resetPage = false) {
 };
 document.addEventListener('click', (event) => {
   const tab = event.target.closest('.tab');
+  if (tab || event.target.closest('#back-to-companies')) cancelObsoleteNavigationFetches();
   if (tab?.dataset.view === 'listings') appNavigation.preserveListingReset = true;
   if (tab?.dataset.view === 'companies') appNavigation.preserveCompanyReset = true;
 }, true);
