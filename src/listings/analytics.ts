@@ -80,20 +80,21 @@ export async function runDailyMarketSnapshot(snapshotDate = isoDate(new Date()))
         GROUP BY o.board_id HAVING count(DISTINCT o.observed_at::date) >= 25
       )`;
       await client.query(`WITH base AS (
-          SELECT l.*, b.employer_id, (l.first_observed_at::date=$1 AND l.first_observed_at > b.initialized_at) AS is_new
+          SELECT l.*, COALESCE(l.employer_id, b.employer_id) AS metrics_employer_id,
+            (l.first_observed_at::date=$1 AND l.first_observed_at > b.initialized_at) AS is_new
           FROM job_listings l JOIN job_boards b ON b.id=l.board_id
           WHERE l.is_active ${cohortFilter}
         ), dimensions AS (
-          SELECT 'category' AS dimension, COALESCE(NULLIF(job_category,''),'unknown') AS dimension_value, employer_id, is_new, remote_mode='remote' AS is_remote, (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') AS is_contract FROM base
-          UNION ALL SELECT 'work_mode', remote_mode, employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base
-          UNION ALL SELECT 'employment_type', COALESCE(NULLIF(employment_type,''),'unknown'), employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base
-          UNION ALL SELECT 'specialty', facet.value, employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(engineering_specialties,'[]'::jsonb)) AS facet(value)
-          UNION ALL SELECT 'technology', facet.value, employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(technologies,'[]'::jsonb)) AS facet(value)
-          UNION ALL SELECT 'region', COALESCE(facet.value,'unknown'), employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(location_signals->'regions','[]'::jsonb)) AS facet(value) ON TRUE
-          UNION ALL SELECT 'country', COALESCE(facet.value,'unknown'), employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(location_signals->'countries','[]'::jsonb)) AS facet(value) ON TRUE
+          SELECT 'category' AS dimension, COALESCE(NULLIF(job_category,''),'unknown') AS dimension_value, metrics_employer_id, is_new, remote_mode='remote' AS is_remote, (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') AS is_contract FROM base
+          UNION ALL SELECT 'work_mode', remote_mode, metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base
+          UNION ALL SELECT 'employment_type', COALESCE(NULLIF(employment_type,''),'unknown'), metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base
+          UNION ALL SELECT 'specialty', facet.value, metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(engineering_specialties,'[]'::jsonb)) AS facet(value)
+          UNION ALL SELECT 'technology', facet.value, metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(technologies,'[]'::jsonb)) AS facet(value)
+          UNION ALL SELECT 'region', COALESCE(facet.value,'unknown'), metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(location_signals->'regions','[]'::jsonb)) AS facet(value) ON TRUE
+          UNION ALL SELECT 'country', COALESCE(facet.value,'unknown'), metrics_employer_id, is_new, remote_mode='remote', (employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%') FROM base LEFT JOIN LATERAL jsonb_array_elements_text(COALESCE(location_signals->'countries','[]'::jsonb)) AS facet(value) ON TRUE
         )
         INSERT INTO market_daily_metrics (snapshot_date, cohort, dimension, dimension_value, active_listings, employers, new_listings, removed_listings, remote_listings, contract_listings)
-        SELECT $1, $2, dimension, dimension_value, count(*)::int, count(DISTINCT employer_id)::int, count(*) FILTER (WHERE is_new)::int, 0, count(*) FILTER (WHERE is_remote)::int, count(*) FILTER (WHERE is_contract)::int
+        SELECT $1, $2, dimension, dimension_value, count(*)::int, count(DISTINCT metrics_employer_id)::int, count(*) FILTER (WHERE is_new)::int, 0, count(*) FILTER (WHERE is_remote)::int, count(*) FILTER (WHERE is_contract)::int
         FROM dimensions GROUP BY dimension, dimension_value
         ON CONFLICT (snapshot_date, cohort, dimension, dimension_value) DO UPDATE SET active_listings=EXCLUDED.active_listings, employers=EXCLUDED.employers, new_listings=EXCLUDED.new_listings, removed_listings=EXCLUDED.removed_listings, remote_listings=EXCLUDED.remote_listings, contract_listings=EXCLUDED.contract_listings`, [snapshotDate, cohort]);
       await client.query(`WITH base AS (
@@ -105,7 +106,7 @@ export async function runDailyMarketSnapshot(snapshotDate = isoDate(new Date()))
           WHERE ev.event_type='removed' AND ev.observed_at::date=$1 ${cohort === 'all' ? '' : `AND ev.board_id IN (SELECT o.board_id FROM listing_board_observations o WHERE o.observed_at >= ($1::date - interval '27 days') AND o.observed_at < ($1::date + interval '1 day') GROUP BY o.board_id HAVING count(DISTINCT o.observed_at::date) >= 25)`}
         )
         INSERT INTO market_daily_metrics (snapshot_date, cohort, dimension, dimension_value, active_listings, employers, new_listings, removed_listings, remote_listings, contract_listings)
-        SELECT $1, $2, 'all', 'all', count(*)::int, count(DISTINCT employer_id)::int, count(*) FILTER (WHERE is_new)::int, (SELECT removed_listings FROM removed), count(*) FILTER (WHERE remote_mode='remote')::int, count(*) FILTER (WHERE employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%')::int FROM base
+        SELECT $1, $2, 'all', 'all', count(*)::int, count(DISTINCT metrics_employer_id)::int, count(*) FILTER (WHERE is_new)::int, (SELECT removed_listings FROM removed), count(*) FILTER (WHERE remote_mode='remote')::int, count(*) FILTER (WHERE employment_type ILIKE '%contract%' OR employment_type ILIKE '%freelance%')::int FROM base
         ON CONFLICT (snapshot_date, cohort, dimension, dimension_value) DO UPDATE SET active_listings=EXCLUDED.active_listings, employers=EXCLUDED.employers, new_listings=EXCLUDED.new_listings, removed_listings=EXCLUDED.removed_listings, remote_listings=EXCLUDED.remote_listings, contract_listings=EXCLUDED.contract_listings`, [snapshotDate, cohort]);
       await client.query(`WITH removed_base AS (
           SELECT ev.current_value, b.id AS board_id
