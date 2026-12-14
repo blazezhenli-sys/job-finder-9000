@@ -21,7 +21,8 @@ const deferredMigrationFiles = new Set([
   '027_market_index_board_observations.sql',
   '028_market_index_listing_events.sql',
   '029_market_index_full_text.sql',
-  '060_listing_remote_category_recency.sql'
+  '060_listing_remote_category_recency.sql',
+  '061_listing_poll_queue_order.sql'
 ]);
 const deferredIndexNames: Record<string, string> = {
   '022_market_index_engineering_specialties.sql': 'job_listings_engineering_specialties_gin_idx',
@@ -32,7 +33,8 @@ const deferredIndexNames: Record<string, string> = {
   '027_market_index_board_observations.sql': 'listing_board_observations_board_day_idx',
   '028_market_index_listing_events.sql': 'listing_events_observed_day_idx',
   '029_market_index_full_text.sql': 'job_listings_market_search_idx',
-  '060_listing_remote_category_recency.sql': 'job_listings_active_remote_category_recency_idx'
+  '060_listing_remote_category_recency.sql': 'job_listings_active_remote_category_recency_idx',
+  '061_listing_poll_queue_order.sql': 'listing_poll_tasks_active_queue_order_idx'
 };
 
 async function runMigrationFiles(files: string[], seed: boolean) {
