@@ -92,14 +92,14 @@ async function fetchWithRetry(url: string, label: string): Promise<Response> {
       if (response.ok) return response;
       const body = await response.text();
       const error = new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
-      if (!retryableStatuses.has(response.status) || attempt === 6) throw error;
+      if (!retryableStatuses.has(response.status) || attempt === 6 || ([502, 504].includes(response.status) && attempt === 3)) throw error;
       lastError = error;
       const delay = retryDelay(attempt, response.headers.get('retry-after'));
       console.warn(`${label} returned HTTP ${response.status} on attempt ${attempt}/6; retrying in ${Math.ceil(delay / 1000)}s`);
       await new Promise((resolve) => setTimeout(resolve, delay));
     } catch (error) {
       lastError = error;
-      if (attempt === 6 || (error instanceof Error && /^HTTP (?!408|425|429|500|502|503|504)/.test(error.message))) break;
+      if (attempt === 6 || (attempt === 3 && error instanceof Error && /^HTTP (502|504):/.test(error.message)) || (error instanceof Error && /^HTTP (?!408|425|429|500|502|503|504)/.test(error.message))) break;
       const delay = retryDelay(attempt);
       console.warn(`${label} failed on attempt ${attempt}/6; retrying in ${Math.ceil(delay / 1000)}s: ${error instanceof Error ? error.message : String(error)}`);
       await new Promise((resolve) => setTimeout(resolve, delay));
