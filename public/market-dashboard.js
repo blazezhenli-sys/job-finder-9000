@@ -450,5 +450,4 @@
   document.querySelector('#market-taxonomy-form').addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); await api('/api/market/taxonomy/technologies', { method: 'PATCH', body: JSON.stringify(Object.fromEntries(form.entries())) }); event.currentTarget.reset(); await loadTaxonomy(); });
   const originalMarketLoad = loadMarket;
   loadMarket = loadDashboard;
-  loadDashboard().catch(console.error);
 })();
