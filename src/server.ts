@@ -385,36 +385,45 @@ app.get('/api/companies/:id', async (request, reply) => {
   const id = (request.params as { id: string }).id;
   const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
   if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
+  // Keep one company detail request from launching a burst of parallel database
+  // queries. Multiple simultaneous company loads can otherwise exhaust Postgres
+  // shared memory while it plans/runs parallel scans.
+  let queryQueue = Promise.resolve();
+  const companyQuery = (text: string, values: unknown[]) => {
+    const result = queryQueue.then(() => pool.query(text, values));
+    queryQueue = result.then(() => undefined, () => undefined);
+    return result;
+  };
   const [boards, summary, specialties, listings, activity, dailyActivity, storedSignals, events, socialLinks, socialActivity, emails] = await Promise.all([
-    pool.query(`SELECT b.*, b.current_role_count AS active_listing_count FROM job_boards b WHERE b.employer_id=$1 AND b.provider <> 'linkedin' ORDER BY b.status, b.provider, b.board_identifier`, [id]),
-    pool.query(`SELECT e.active_listing_count, e.active_engineering AS active_engineering_count,
+    companyQuery(`SELECT b.*, b.current_role_count AS active_listing_count FROM job_boards b WHERE b.employer_id=$1 AND b.provider <> 'linkedin' ORDER BY b.status, b.provider, b.board_identifier`, [id]),
+    companyQuery(`SELECT e.active_listing_count, e.active_engineering AS active_engineering_count,
       e.new_listings_7d AS new_listing_count_7d, e.new_listings_30d AS new_listing_count_30d,
       e.remote_listing_count, e.contract_listing_count,
       (SELECT max(b.last_successful_poll) FROM job_boards b WHERE b.employer_id=e.id) AS last_successful_monitoring
       FROM employers e WHERE e.id=$1`, [id]),
-    pool.query(`SELECT specialty_values.value AS specialty, count(*)::int AS listing_count FROM (
+    companyQuery(`SELECT specialty_values.value AS specialty, count(*)::int AS listing_count FROM (
       SELECT l.engineering_specialties FROM job_listings l WHERE l.employer_id=$1 AND l.is_active
       UNION ALL SELECT l.engineering_specialties FROM job_boards b JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1 AND l.employer_id IS NULL AND l.is_active
     ) company_listings CROSS JOIN LATERAL jsonb_array_elements_text(company_listings.engineering_specialties) AS specialty_values(value) GROUP BY specialty_values.value ORDER BY listing_count DESC, specialty_values.value`, [id]),
-    pool.query(`SELECT l.id, l.title, l.department, l.location, l.remote_mode, l.employment_type, l.seniority, l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.engineering_specialties, l.technologies, b.provider, b.board_identifier FROM (
+    companyQuery(`SELECT l.id, l.title, l.department, l.location, l.remote_mode, l.employment_type, l.seniority, l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.engineering_specialties, l.technologies, b.provider, b.board_identifier FROM (
       SELECT l.* FROM job_listings l WHERE l.employer_id=$1 AND l.is_active
       UNION ALL SELECT l.* FROM job_boards owner_board JOIN job_listings l ON l.board_id=owner_board.id WHERE owner_board.employer_id=$1 AND l.employer_id IS NULL AND l.is_active
     ) l JOIN job_boards b ON b.id=l.board_id ORDER BY COALESCE(l.source_updated_at, l.published_at) DESC NULLS LAST LIMIT 100`, [id])
-    ,pool.query(`SELECT day, listings_seen, active_engineering, new_listings, new_engineering, missing_listings FROM (
+    ,companyQuery(`SELECT day, listings_seen, active_engineering, new_listings, new_engineering, missing_listings FROM (
       SELECT date_trunc('day', o.observed_at) AS day, sum(o.listings_seen)::int AS listings_seen, sum(o.active_engineering)::int AS active_engineering, sum(o.new_listings)::int AS new_listings, sum(o.new_engineering)::int AS new_engineering, sum(o.missing_listings)::int AS missing_listings
       FROM listing_board_observations o JOIN job_boards b ON b.id=o.board_id
       WHERE b.employer_id=$1 AND o.observed_at >= now() - interval '180 days'
       GROUP BY date_trunc('day', o.observed_at) ORDER BY day DESC LIMIT 180
     ) recent ORDER BY day ASC`, [id])
-    ,pool.query(`SELECT snapshot_date AS day, active_listings AS listings_seen, active_engineering, new_listings AS new_engineering, new_listings, removed_listings AS missing_listings, specialty_counts, technology_counts, employment_type_counts, work_mode_counts FROM company_daily_metrics WHERE employer_id=$1 ORDER BY snapshot_date ASC LIMIT 180`, [id]),
-    pool.query(`SELECT signal_type AS type, signal_type AS label, explanation, data_quality FROM market_signals WHERE employer_id=$1 AND status='active' ORDER BY last_seen_at DESC LIMIT 25`, [id])
-    ,pool.query(`SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at, l.title, l.application_url, l.original_url FROM (
+    ,companyQuery(`SELECT snapshot_date AS day, active_listings AS listings_seen, active_engineering, new_listings AS new_engineering, new_listings, removed_listings AS missing_listings, specialty_counts, technology_counts, employment_type_counts, work_mode_counts FROM company_daily_metrics WHERE employer_id=$1 ORDER BY snapshot_date ASC LIMIT 180`, [id]),
+    companyQuery(`SELECT signal_type AS type, signal_type AS label, explanation, data_quality FROM market_signals WHERE employer_id=$1 AND status='active' ORDER BY last_seen_at DESC LIMIT 25`, [id])
+    ,companyQuery(`SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at, l.title, l.application_url, l.original_url FROM (
       SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at FROM job_listings l JOIN listing_events ev ON ev.listing_id=l.id WHERE l.employer_id=$1
       UNION ALL SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at FROM job_boards owner_board JOIN job_listings l ON l.board_id=owner_board.id JOIN listing_events ev ON ev.board_id=owner_board.id AND ev.listing_id=l.id WHERE owner_board.employer_id=$1 AND l.employer_id IS NULL
     ) ev JOIN job_listings l ON l.id=ev.listing_id ORDER BY ev.observed_at DESC LIMIT 100`, [id])
-    ,pool.query(`SELECT id, platform, profile_url, source_url, first_seen_at, last_seen_at, social_poll_last_attempted_at, social_poll_last_success_at, social_poll_next_at, social_poll_error, social_poll_consecutive_failures FROM company_social_links WHERE employer_id=$1 AND is_active ORDER BY platform, profile_url`, [id])
-    ,pool.query(`SELECT id, social_link_id, platform, author_name, author_handle, author_url, source_url, text, published_at, fetched_at FROM company_social_posts WHERE employer_id=$1 ORDER BY published_at DESC LIMIT 50`, [id])
-    ,pool.query(`SELECT ce.id, ce.email, ce.category, ce.first_seen_at, ce.last_seen_at,
+    ,companyQuery(`SELECT id, platform, profile_url, source_url, first_seen_at, last_seen_at, social_poll_last_attempted_at, social_poll_last_success_at, social_poll_next_at, social_poll_error, social_poll_consecutive_failures FROM company_social_links WHERE employer_id=$1 AND is_active ORDER BY platform, profile_url`, [id])
+    ,companyQuery(`SELECT id, social_link_id, platform, author_name, author_handle, author_url, source_url, text, published_at, fetched_at FROM company_social_posts WHERE employer_id=$1 ORDER BY published_at DESC LIMIT 50`, [id])
+    ,companyQuery(`SELECT ce.id, ce.email, ce.category, ce.first_seen_at, ce.last_seen_at,
         COALESCE(jsonb_agg(jsonb_build_object('id', ces.id, 'sourceType', ces.source_type, 'sourceUrl', ces.source_url, 'listingId', ces.listing_id, 'listingTitle', listing.title, 'listingUrl', COALESCE(NULLIF(listing.original_url,''), NULLIF(listing.application_url,''), ces.source_url), 'evidence', ces.evidence, 'firstSeenAt', ces.first_seen_at, 'lastSeenAt', ces.last_seen_at) ORDER BY ces.source_type, ces.source_url) FILTER (WHERE ces.id IS NOT NULL), '[]'::jsonb) AS sources
       FROM company_emails ce LEFT JOIN company_email_sources ces ON ces.company_email_id=ce.id AND ces.is_active LEFT JOIN job_listings listing ON listing.id=ces.listing_id
       WHERE ce.employer_id=$1 AND ce.is_active GROUP BY ce.id ORDER BY ce.category, ce.email`, [id])
