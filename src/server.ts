@@ -292,7 +292,7 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
 }
 
 app.get('/api/listings', async (request) => {
-  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string; department?: string; category?: string; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string };
+  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string; department?: string; category?: string; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string; fields?: string; includeTotal?: string };
   const values: unknown[] = []; const conditions: string[] = [];
   if (provider(query.provider)) { values.push(query.provider); conditions.push(`l.provider = $${values.length}`); }
   if (query.status && listingStatuses.includes(query.status as JobListingStatus)) { values.push(query.status); conditions.push(`l.status = $${values.length}`); }
@@ -317,8 +317,17 @@ app.get('/api/listings', async (request) => {
   const limit = Math.min(200, Math.max(1, Number(query.limit) || 100)); const offset = Math.max(0, Number(query.offset) || 0);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   values.push(limit, offset);
-  const result = await pool.query(`SELECT l.*, b.board_identifier, b.board_url, b.status AS board_status, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where} ORDER BY ${sort} LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
-  const total = await pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where}`, values.slice(0, -2));
+  const summaryColumns = `l.id, l.board_id, l.employer_id, l.provider, l.title, l.company_name, l.location, l.remote_mode, l.employment_type, l.seniority, l.department, l.status, l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.compensation_min, l.compensation_max, l.compensation_currency, l.compensation_period, l.compensation_estimated`;
+  const columns = query.fields === 'summary' ? summaryColumns : 'l.*';
+  const pageQuery = pool.query(`SELECT ${columns}, b.board_identifier, b.board_url, b.status AS board_status, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where} ORDER BY ${sort} LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+  if (query.includeTotal === 'false') {
+    const result = await pageQuery;
+    return { listings: result.rows };
+  }
+  const [result, total] = await Promise.all([
+    pageQuery,
+    pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where}`, values.slice(0, -2))
+  ]);
   return { listings: result.rows, total: total.rows[0].count };
 });
 
