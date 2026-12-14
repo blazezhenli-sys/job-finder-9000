@@ -13,6 +13,19 @@ import { emailSourceKey, extractEmails } from './emails.js';
 
 let polling = false;
 
+async function linkedinEmployerForListing(client: PoolClient, companyName: string): Promise<string | null> {
+  const name = companyName.trim().replace(/\s+/g, ' ').slice(0, 300);
+  if (normalizeCompanyName(name).length < 2) return null;
+  const normalized = normalizeCompanyName(name);
+  const candidates = await client.query(`SELECT id, name FROM employers`);
+  const matches = candidates.rows.filter((row) => normalizeCompanyName(String(row.name)) === normalized);
+  if (matches.length === 1) return matches[0].id as string;
+  const result = await client.query(`INSERT INTO employers (name, website, identity_name_source, identity_domain_source, identity_evidence, identity_confidence)
+    VALUES ($1,'','linkedin_job','legacy','{}'::jsonb,'low')
+    ON CONFLICT (name, website) DO UPDATE SET updated_at=now() RETURNING id`, [name]);
+  return result.rows[0]?.id as string ?? null;
+}
+
 async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
   let nextIndex = 0;
   const workerCount = Math.min(items.length, Math.max(1, concurrency));
@@ -271,6 +284,10 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
         listingId = existingListing.rows[0]?.id as string | undefined;
       }
       if (!listingId) throw new Error(`Listing upsert returned no id for ${listing.providerJobId}`);
+      if (board.provider === 'linkedin') {
+        const companyEmployerId = await linkedinEmployerForListing(client, listing.companyName ?? '');
+        if (companyEmployerId) await client.query('UPDATE job_listings SET employer_id=$1 WHERE id=$2 AND employer_id IS DISTINCT FROM $1', [companyEmployerId, listingId]);
+      }
       if (result.rows[0]) changedListingIds.add(listingId);
       if (config.enableEmailExtraction) await reconcileListingEmails(client, listingId, listingEmails, listingEmailEmployer);
       const currentCompensation = { min: compensation.min ?? null, max: compensation.max ?? null, currency: compensation.currency ?? '', period: compensation.period ?? '' };

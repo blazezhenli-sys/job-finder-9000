@@ -43,7 +43,7 @@ async function deliverListingNotifications() {
   const pending = await pool.query(`SELECT n.*, l.title, l.description, l.location, l.remote_mode,
     l.application_url, l.original_url, l.source_updated_at,
     b.provider, b.board_identifier, e.name AS employer_name FROM listing_notifications n
-    JOIN job_listings l ON l.id=n.listing_id JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id
+    JOIN job_listings l ON l.id=n.listing_id JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=COALESCE(l.employer_id,b.employer_id)
     WHERE n.status IN ('pending','failed') AND n.next_attempt_at <= now() AND l.is_active=true
     ORDER BY n.created_at LIMIT 10`);
   if (!pending.rows.length) return;

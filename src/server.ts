@@ -106,7 +106,7 @@ app.get('/api/market/drilldown', async (request, reply) => {
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const offset = Math.max(0, Number(query.offset) || 0);
   const where = whereParts.join(' AND ');
-  const from = `job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id`;
+  const from = `job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=COALESCE(l.employer_id,b.employer_id)`;
   const [companies, total] = await Promise.all([
     pool.query(`SELECT e.id AS employer_id, e.name AS employer_name, count(*)::int AS listings, count(*) FILTER (WHERE jsonb_array_length(COALESCE(l.engineering_specialties,'[]'::jsonb)) > 0)::int AS engineering, count(*) FILTER (WHERE l.remote_mode='remote')::int AS remote, count(*) FILTER (WHERE l.first_observed_at >= now() - interval '7 days')::int AS new_last_7_days FROM ${from} WHERE ${where} GROUP BY e.id, e.name ORDER BY listings DESC, e.name LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, limit, offset]),
     pool.query(`SELECT count(DISTINCT e.id)::int AS count FROM ${from} WHERE ${where}`, values)
@@ -142,7 +142,7 @@ app.get('/api/market/employers', async (request) => {
   const where = marketWhere(query, values);
   const limit = Math.min(50, Math.max(1, Number(query.limit) || 20));
   const offset = Math.max(0, Number(query.offset) || 0);
-  const from = `job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id`;
+  const from = `job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=COALESCE(l.employer_id,b.employer_id)`;
   const [employers, total] = await Promise.all([
     pool.query(`SELECT e.id AS employer_id, e.name AS employer_name, count(*)::int AS listings, count(*) FILTER (WHERE jsonb_array_length(COALESCE(l.engineering_specialties,'[]'::jsonb)) > 0)::int AS engineering, count(*) FILTER (WHERE l.remote_mode='remote')::int AS remote, count(*) FILTER (WHERE l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > b.initialized_at)::int AS new_last_7_days FROM ${from} WHERE ${where} GROUP BY e.id, e.name ORDER BY engineering DESC, listings DESC, e.name LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, limit, offset]),
     pool.query(`SELECT count(DISTINCT e.id)::int AS count FROM ${from} WHERE ${where}`, values)
@@ -175,7 +175,7 @@ app.get('/api/market/signals/:id', async (request, reply) => {
   const evidence = evidenceIds.length ? await pool.query(`SELECT l.id, l.title, l.location, l.remote_mode, l.job_category,
       l.primary_specialty, l.application_url, l.original_url, l.source_updated_at, l.first_observed_at,
       b.provider, b.board_identifier, e.id AS employer_id, e.name AS employer_name
-      FROM job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=b.employer_id
+      FROM job_listings l JOIN job_boards b ON b.id=l.board_id JOIN employers e ON e.id=COALESCE(l.employer_id,b.employer_id)
       WHERE l.id = ANY($1::uuid[]) ORDER BY l.source_updated_at DESC NULLS LAST, l.first_observed_at DESC`, [evidenceIds]) : { rows: [] };
   const companies = [...new Map(evidence.rows.map((row) => [row.employer_id, { id: row.employer_id, name: row.employer_name }])).values()];
   return { signal: signal.rows[0], companies, evidence: evidence.rows };
@@ -317,8 +317,8 @@ app.get('/api/listings', async (request) => {
   const limit = Math.min(200, Math.max(1, Number(query.limit) || 100)); const offset = Math.max(0, Number(query.offset) || 0);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   values.push(limit, offset);
-  const result = await pool.query(`SELECT l.*, b.board_identifier, b.board_url, b.status AS board_status, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = b.employer_id ${where} ORDER BY ${sort} LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
-  const total = await pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = b.employer_id ${where}`, values.slice(0, -2));
+  const result = await pool.query(`SELECT l.*, b.board_identifier, b.board_url, b.status AS board_status, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where} ORDER BY ${sort} LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+  const total = await pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where}`, values.slice(0, -2));
   return { listings: result.rows, total: total.rows[0].count };
 });
 
@@ -355,10 +355,10 @@ app.get('/api/companies', async (request) => {
   const values: unknown[] = [];
   const conditions: string[] = [];
   if (query.q?.trim()) { values.push(`%${query.q.trim()}%`); conditions.push(`e.name ILIKE $${values.length}`); }
-  if (provider(query.provider)) { values.push(query.provider); conditions.push(`EXISTS (SELECT 1 FROM job_boards filter_b WHERE filter_b.employer_id=e.id AND filter_b.provider=$${values.length})`); }
-  if (query.specialty && Object.keys(requirementSpecialties).includes(query.specialty)) { values.push(query.specialty); conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l JOIN job_boards filter_b ON filter_b.id=filter_l.board_id WHERE filter_b.employer_id=e.id AND filter_l.is_active AND filter_l.engineering_specialties ? $${values.length})`); }
-  if (query.remote === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l JOIN job_boards filter_b ON filter_b.id=filter_l.board_id WHERE filter_b.employer_id=e.id AND filter_l.is_active AND filter_l.remote_mode='remote')`);
-  if (query.contract === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l JOIN job_boards filter_b ON filter_b.id=filter_l.board_id WHERE filter_b.employer_id=e.id AND filter_l.is_active AND lower(filter_l.employment_type) LIKE '%contract%'` + `)`);
+  if (provider(query.provider)) { values.push(query.provider); conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE filter_l.is_active AND filter_l.provider=$${values.length} AND COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id)`); }
+  if (query.specialty && Object.keys(requirementSpecialties).includes(query.specialty)) { values.push(query.specialty); conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id AND filter_l.is_active AND filter_l.engineering_specialties ? $${values.length})`); }
+  if (query.remote === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id AND filter_l.is_active AND filter_l.remote_mode='remote')`);
+  if (query.contract === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id AND filter_l.is_active AND lower(filter_l.employment_type) LIKE '%contract%')`);
   if (query.prospectStatus && ['unreviewed', 'interesting', 'contacted', 'follow_up', 'not_interested'].includes(query.prospectStatus)) { values.push(query.prospectStatus); conditions.push(`e.prospect_status=$${values.length}`); }
   if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size=$${values.length}`); }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -366,20 +366,20 @@ app.get('/api/companies', async (request) => {
   const offset = Math.max(0, Number(query.offset) || 0);
   const select = `WITH metrics AS (
     SELECT e.id,
-      count(DISTINCT b.id)::int AS board_count,
-      count(DISTINCT b.id) FILTER (WHERE b.status='active')::int AS active_board_count,
+      (SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id) AS board_count,
+      (SELECT count(*)::int FROM job_boards b WHERE b.employer_id=e.id AND b.status='active') AS active_board_count,
       count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at)::int AS new_listings_7d,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at)::int AS new_listings_30d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz))::int AS new_listings_7d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz))::int AS new_listings_30d,
       count(l.id) FILTER (WHERE l.is_active AND jsonb_array_length(l.engineering_specialties) > 0)::int AS active_engineering,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_7d,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_30d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_7d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND l.first_observed_at > COALESCE((SELECT b.initialized_at FROM job_boards b WHERE b.id=l.board_id), '-infinity'::timestamptz) AND jsonb_array_length(l.engineering_specialties) > 0)::int AS new_engineering_30d,
       count(l.id) FILTER (WHERE l.is_active AND l.remote_mode='remote')::int AS remote_listing_count,
       count(l.id) FILTER (WHERE l.is_active AND lower(l.employment_type) LIKE '%contract%')::int AS contract_listing_count,
       max(l.last_observed_at) AS latest_hiring_activity,
       max(COALESCE(l.source_updated_at, l.published_at)) FILTER (WHERE l.is_active) AS latest_listing_date,
-      COALESCE(array_agg(DISTINCT b.provider) FILTER (WHERE b.id IS NOT NULL), '{}') AS providers
-    FROM employers e LEFT JOIN job_boards b ON b.employer_id=e.id LEFT JOIN job_listings l ON l.board_id=b.id
+      COALESCE(array_agg(DISTINCT l.provider) FILTER (WHERE l.provider IS NOT NULL), '{}') AS providers
+    FROM employers e LEFT JOIN job_listings l ON (l.employer_id=e.id OR (l.employer_id IS NULL AND EXISTS (SELECT 1 FROM job_boards source_board WHERE source_board.id=l.board_id AND source_board.employer_id=e.id)))
     GROUP BY e.id
   )
   SELECT e.id, e.name, e.website, e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_confidence, e.verified_domain, e.description, e.industry, e.headquarters, e.company_size, e.prospect_status, e.first_discovered_at, e.updated_at,
@@ -406,18 +406,18 @@ app.get('/api/companies/:id', async (request, reply) => {
     pool.query(`SELECT b.*, count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count FROM job_boards b LEFT JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1 AND b.provider <> 'linkedin' GROUP BY b.id ORDER BY b.status, b.provider, b.board_identifier`, [id]),
     pool.query(`SELECT count(l.id) FILTER (WHERE l.is_active)::int AS active_listing_count,
       count(l.id) FILTER (WHERE l.is_active AND jsonb_array_length(l.engineering_specialties) > 0)::int AS active_engineering_count,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at)::int AS new_listing_count_7d,
-      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND b.initialized_at IS NOT NULL AND l.first_observed_at > b.initialized_at)::int AS new_listing_count_30d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '7 days' AND l.first_observed_at > COALESCE((SELECT source_board.initialized_at FROM job_boards source_board WHERE source_board.id=l.board_id), '-infinity'::timestamptz))::int AS new_listing_count_7d,
+      count(l.id) FILTER (WHERE l.is_active AND l.first_observed_at >= now() - interval '30 days' AND l.first_observed_at > COALESCE((SELECT source_board.initialized_at FROM job_boards source_board WHERE source_board.id=l.board_id), '-infinity'::timestamptz))::int AS new_listing_count_30d,
       count(l.id) FILTER (WHERE l.is_active AND l.remote_mode='remote')::int AS remote_listing_count,
       count(l.id) FILTER (WHERE l.is_active AND lower(l.employment_type) LIKE '%contract%')::int AS contract_listing_count,
-      max(b.last_successful_poll) AS last_successful_monitoring
-      FROM job_boards b LEFT JOIN job_listings l ON l.board_id=b.id WHERE b.employer_id=$1`, [id]),
-    pool.query(`SELECT specialty_values.value AS specialty, count(*)::int AS listing_count FROM job_listings l JOIN job_boards b ON b.id=l.board_id CROSS JOIN LATERAL jsonb_array_elements_text(l.engineering_specialties) AS specialty_values(value) WHERE b.employer_id=$1 AND l.is_active GROUP BY specialty_values.value ORDER BY listing_count DESC, specialty_values.value`, [id]),
-    pool.query(`SELECT l.id, l.title, l.department, l.location, l.remote_mode, l.employment_type, l.seniority, l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.engineering_specialties, l.technologies, b.provider, b.board_identifier FROM job_listings l JOIN job_boards b ON b.id=l.board_id WHERE b.employer_id=$1 AND l.is_active ORDER BY COALESCE(l.source_updated_at, l.published_at) DESC NULLS LAST LIMIT 100`, [id])
+      max(COALESCE((SELECT source_board.last_successful_poll FROM job_boards source_board WHERE source_board.id=l.board_id),l.last_successful_board_check)) AS last_successful_monitoring
+      FROM employers profile_employer LEFT JOIN job_listings l ON (l.employer_id=profile_employer.id OR (l.employer_id IS NULL AND EXISTS (SELECT 1 FROM job_boards source_board WHERE source_board.id=l.board_id AND source_board.employer_id=profile_employer.id))) WHERE profile_employer.id=$1`, [id]),
+    pool.query(`SELECT specialty_values.value AS specialty, count(*)::int AS listing_count FROM job_listings l JOIN job_boards b ON b.id=l.board_id CROSS JOIN LATERAL jsonb_array_elements_text(l.engineering_specialties) AS specialty_values(value) WHERE COALESCE(l.employer_id,b.employer_id)=$1 AND l.is_active GROUP BY specialty_values.value ORDER BY listing_count DESC, specialty_values.value`, [id]),
+    pool.query(`SELECT l.id, l.title, l.department, l.location, l.remote_mode, l.employment_type, l.seniority, l.application_url, l.original_url, l.published_at, l.source_updated_at, l.first_observed_at, l.engineering_specialties, l.technologies, b.provider, b.board_identifier FROM job_listings l JOIN job_boards b ON b.id=l.board_id WHERE COALESCE(l.employer_id,b.employer_id)=$1 AND l.is_active ORDER BY COALESCE(l.source_updated_at, l.published_at) DESC NULLS LAST LIMIT 100`, [id])
     ,pool.query(`SELECT date_trunc('day', o.observed_at) AS day, sum(o.listings_seen)::int AS listings_seen, sum(o.active_engineering)::int AS active_engineering, sum(o.new_listings)::int AS new_listings, sum(o.new_engineering)::int AS new_engineering, sum(o.missing_listings)::int AS missing_listings FROM listing_board_observations o JOIN job_boards b ON b.id=o.board_id WHERE b.employer_id=$1 GROUP BY date_trunc('day', o.observed_at) ORDER BY day ASC LIMIT 180`, [id])
     ,pool.query(`SELECT snapshot_date AS day, active_listings AS listings_seen, active_engineering, new_listings AS new_engineering, new_listings, removed_listings AS missing_listings, specialty_counts, technology_counts, employment_type_counts, work_mode_counts FROM company_daily_metrics WHERE employer_id=$1 ORDER BY snapshot_date ASC LIMIT 180`, [id]),
     pool.query(`SELECT signal_type AS type, signal_type AS label, explanation, data_quality FROM market_signals WHERE employer_id=$1 AND status='active' ORDER BY last_seen_at DESC LIMIT 25`, [id])
-    ,pool.query(`SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at, l.title, l.application_url, l.original_url FROM listing_events ev JOIN job_listings l ON l.id=ev.listing_id JOIN job_boards b ON b.id=ev.board_id WHERE b.employer_id=$1 ORDER BY ev.observed_at DESC LIMIT 100`, [id])
+    ,pool.query(`SELECT ev.listing_id, ev.event_type, ev.observed_at, ev.source_updated_at, l.title, l.application_url, l.original_url FROM listing_events ev JOIN job_listings l ON l.id=ev.listing_id JOIN job_boards b ON b.id=ev.board_id WHERE COALESCE(l.employer_id,b.employer_id)=$1 ORDER BY ev.observed_at DESC LIMIT 100`, [id])
     ,pool.query(`SELECT id, platform, profile_url, source_url, first_seen_at, last_seen_at, social_poll_last_attempted_at, social_poll_last_success_at, social_poll_next_at, social_poll_error, social_poll_consecutive_failures FROM company_social_links WHERE employer_id=$1 AND is_active ORDER BY platform, profile_url`, [id])
     ,pool.query(`SELECT id, social_link_id, platform, author_name, author_handle, author_url, source_url, text, published_at, fetched_at FROM company_social_posts WHERE employer_id=$1 ORDER BY published_at DESC LIMIT 50`, [id])
     ,pool.query(`SELECT ce.id, ce.email, ce.category, ce.first_seen_at, ce.last_seen_at,
@@ -471,7 +471,7 @@ app.patch('/api/companies/:id', async (request, reply) => {
 app.get('/api/listings/:id', async (request, reply) => {
   const listingId = (request.params as { id: string }).id;
   const [result, eventsResult, emailsResult] = await Promise.all([
-    pool.query(`SELECT l.*, b.board_identifier, b.board_url, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = b.employer_id WHERE l.id = $1`, [listingId]),
+    pool.query(`SELECT l.*, b.board_identifier, b.board_url, e.id AS employer_id, e.name AS employer_name, e.website AS employer_website FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) WHERE l.id = $1`, [listingId]),
     pool.query(`SELECT event_type, observed_at, source_updated_at, previous_value, current_value, metadata FROM listing_events WHERE listing_id=$1 ORDER BY observed_at DESC LIMIT 100`, [listingId]),
     pool.query(`SELECT id, email, category, source_url, first_seen_at, last_seen_at FROM job_listing_emails WHERE listing_id=$1 AND is_active ORDER BY category, email`, [listingId])
   ]);
