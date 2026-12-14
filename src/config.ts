@@ -54,7 +54,8 @@ export const config = {
   redditPollIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.REDDIT_POLL_INTERVAL_MS, minimumPollIntervalMs)),
   redlistenWebhookSecret: process.env.REDLISTEN_WEBHOOK_SECRET ?? '',
   enableListings: bool(process.env.ENABLE_LISTINGS, true),
-  listingsPollIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.LISTINGS_POLL_INTERVAL_MS, minimumPollIntervalMs)),
+  // This is only the scheduler wake-up cadence; each board enforces its own poll interval.
+  listingsPollIntervalMs: Math.min(60_000, Math.max(5_000, num(process.env.LISTINGS_POLL_INTERVAL_MS, 60_000))),
   listingsPollConcurrency: 1,
   enableEmailExtraction: bool(process.env.ENABLE_EMAIL_EXTRACTION, false),
   enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
