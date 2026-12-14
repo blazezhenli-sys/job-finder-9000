@@ -19,6 +19,8 @@ import { installRealtimeWebSocket } from './realtime.js';
 import { hasPrivateApiKey } from './auth.js';
 
 const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
+const listingCountCache = new Map<string, { count: number; expiresAt: number }>();
+const LISTING_COUNT_CACHE_TTL_MS = 3 * 60 * 1000;
 const publicDir = path.join(process.cwd(), 'public');
 
 type RawBodyRequest = FastifyRequest & { rawBody?: Buffer };
@@ -324,11 +326,21 @@ app.get('/api/listings', async (request) => {
     const result = await pageQuery;
     return { listings: result.rows };
   }
-  const [result, total] = await Promise.all([
-    pageQuery,
-    pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where}`, values.slice(0, -2))
-  ]);
-  return { listings: result.rows, total: total.rows[0].count };
+  const countValues = values.slice(0, -2);
+  const countKey = JSON.stringify([where, countValues]);
+  const cachedTotal = listingCountCache.get(countKey);
+  const totalQuery = cachedTotal && cachedTotal.expiresAt > Date.now()
+    ? Promise.resolve(cachedTotal.count)
+    : pool.query(`SELECT count(*)::int AS count FROM job_listings l JOIN job_boards b ON b.id = l.board_id JOIN employers e ON e.id = COALESCE(l.employer_id, b.employer_id) ${where}`, countValues).then((total) => {
+      const count = total.rows[0].count as number;
+      const now = Date.now();
+      for (const [key, entry] of listingCountCache) if (entry.expiresAt <= now) listingCountCache.delete(key);
+      if (listingCountCache.size >= 2000) listingCountCache.delete(listingCountCache.keys().next().value!);
+      listingCountCache.set(countKey, { count, expiresAt: now + LISTING_COUNT_CACHE_TTL_MS });
+      return count;
+    });
+  const [result, total] = await Promise.all([pageQuery, totalQuery]);
+  return { listings: result.rows, total };
 });
 
 app.get('/api/listing-departments', async (request) => {
