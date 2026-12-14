@@ -12,6 +12,7 @@ import { resolveExistingBoardEmployer } from './employer-resolution.js';
 import { emailSourceKey, extractEmails } from './emails.js';
 
 let polling = false;
+let pollingLinkedIn = false;
 
 async function linkedinEmployerForListing(client: PoolClient, companyName: string): Promise<string | null> {
   const name = companyName.trim().replace(/\s+/g, ' ').slice(0, 300);
@@ -39,12 +40,14 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
   }));
 }
 
-async function boardRows(): Promise<JobBoard[]> {
+async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
+  const providerFilter = linkedInOnly ? "AND b.provider='linkedin'" : "AND b.provider <> 'linkedin'";
   const result = await pool.query(`SELECT b.*, e.name AS employer_name, e.website AS company_website,
       e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at
     FROM job_boards b JOIN employers e ON e.id = b.employer_id WHERE b.status = 'active'
+    ${providerFilter}
     AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (b.polling_interval_seconds * interval '1 second') <= now())
-    ORDER BY CASE WHEN b.provider='linkedin' THEN 0 ELSE 1 END, COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`);
+    ORDER BY COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`);
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
     identityDomain: row.identity_domain, identityNameSource: row.identity_name_source, identityDomainSource: row.identity_domain_source, identityLastObservedAt: row.identity_last_observed_at,
@@ -364,22 +367,26 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   return result;
 }
 
-export async function pollListings() {
-  if (polling) return;
-  polling = true;
+async function pollListingLane(linkedInOnly: boolean) {
+  if (linkedInOnly ? pollingLinkedIn : polling) return;
+  if (linkedInOnly) pollingLinkedIn = true;
+  else polling = true;
   try {
-    await ensureAggregatorBoards();
+    if (!linkedInOnly) await ensureAggregatorBoards();
+    const taskProviderFilter = linkedInOnly ? "provider='linkedin'" : "provider <> 'linkedin'";
     await pool.query(`UPDATE listing_poll_tasks
       SET status='failed', completed_at=now(), error=COALESCE(error, 'Poller stopped before task completed')
-      WHERE status IN ('queued', 'running')`);
+      WHERE status IN ('queued', 'running')
+        AND COALESCE(started_at, queued_at) < now() - interval '30 minutes'
+        AND board_id IN (SELECT id FROM job_boards WHERE ${taskProviderFilter})`);
     const preferences = await getPreferences();
     const queued = [];
-    for (const board of await boardRows()) {
+    for (const board of await boardRows(linkedInOnly)) {
       const taskId = await queuePollTask(board);
       if (taskId) queued.push({ board, taskId });
     }
-    if (queued.length) events.emit('listing-task', { status: 'queued', count: queued.length });
-    await runWithConcurrency(queued, config.listingsPollConcurrency, async ({ board, taskId }) => {
+    if (queued.length) events.emit('listing-task', { status: 'queued', count: queued.length, lane: linkedInOnly ? 'linkedin' : 'boards' });
+    await runWithConcurrency(queued, linkedInOnly ? 1 : config.listingsPollConcurrency, async ({ board, taskId }) => {
       try { await processBoard(board, preferences, taskId); }
       catch (error) {
         const message = await markFailure(board, error);
@@ -387,12 +394,21 @@ export async function pollListings() {
       }
     });
   }
-  finally { polling = false; }
+  finally {
+    if (linkedInOnly) pollingLinkedIn = false;
+    else polling = false;
+  }
+}
+
+export async function pollListings() {
+  // Keep LinkedIn's RSSHub requests moving independently of a slow or backed-up ATS queue.
+  await Promise.all([pollListingLane(false), pollListingLane(true)]);
 }
 
 export function startListingPolling(intervalMs: number) {
-  void pollListings().catch((error) => console.error('listing poll failed', error));
-  return setInterval(() => void pollListings().catch((error) => console.error('listing poll failed', error)), intervalMs);
+  const poll = () => void pollListings().catch((error) => console.error('listing poll failed', error));
+  poll();
+  return setInterval(poll, intervalMs);
 }
 
 export function listingNotificationEligibleForTest(analysis: ReturnType<typeof analyzeListing>, preferences: Awaited<ReturnType<typeof getPreferences>>) { return notificationEligible(analysis, preferences); }
