@@ -462,7 +462,17 @@ renderCompanyProfile = function(data) {
   const rows = boardPanel.querySelectorAll('.health-row');
   (data.boards || []).forEach((board, index) => {
     const label = `${board.provider} · ${board.board_identifier}`;
-    const url = (() => { try { const parsed = new URL(board.board_url || ''); return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : ''; } catch { return ''; } })();
+    const url = (() => {
+      const canonicalHosts = { greenhouse: 'boards.greenhouse.io', ashby: 'jobs.ashbyhq.com', lever: 'jobs.lever.co', manatal: 'www.careers-page.com' };
+      try {
+        const parsed = new URL(board.board_url || '');
+        if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+        if (!parsed.hostname.includes('.') && canonicalHosts[board.provider] && board.board_identifier) {
+          return `https://${canonicalHosts[board.provider]}/${encodeURIComponent(board.board_identifier)}`;
+        }
+        return parsed.href;
+      } catch { return ''; }
+    })();
     const row = rows[index];
     const value = row?.querySelector('span');
     if (!value) return;
