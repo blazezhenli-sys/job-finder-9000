@@ -139,7 +139,8 @@ function providerOutputPath(prefix: string, provider: Provider) {
   return path.join(parsed.dir, `${parsed.name}-${provider}${parsed.ext || '.jsonl'}`);
 }
 
-type Checkpoint = { endpoint: string; selected: Provider[]; completedDomains: string[]; current?: { provider: Provider; domain: string; nextPage: number; lastPageHash?: string }; scannedRows: number };
+type Snapshot = { id: string; endpoint: string };
+type Checkpoint = { endpoint: string; snapshots?: Snapshot[]; selected: Provider[]; completedDomains: string[]; failedDomains?: string[]; current?: { snapshotId?: string; provider: Provider; domain: string; nextPage: number; lastPageHash?: string }; scannedRows: number };
 
 async function saveCheckpoint(file: string, checkpoint: Checkpoint) {
   const temp = `${file}.tmp`;
@@ -166,6 +167,14 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
   const checkpointFile = `${output}.checkpoint.json`;
   const found = new Map<string, Board>();
   const rejectedSamples: string[] = [];
+  const loadSnapshots = async (): Promise<Snapshot[]> => {
+    const collections = JSON.parse(await getText('https://index.commoncrawl.org/collinfo.json')) as Array<{ id?: string; 'cdx-api'?: string }>;
+    const snapshots = collections.filter((item): item is { id: string; 'cdx-api': string } => Boolean(item.id?.startsWith('CC-MAIN-') && item['cdx-api']))
+      .map((item) => ({ id: item.id, endpoint: item['cdx-api'] }));
+    const selectedSnapshots = provider === 'successfactors' ? snapshots : snapshots.slice(0, 1);
+    if (!selectedSnapshots.length) throw new Error('Common Crawl did not return any URL index API endpoints.');
+    return selectedSnapshots;
+  };
   let checkpoint: Checkpoint;
   if (overwrite) {
     await rm(checkpointFile, { force: true });
@@ -174,13 +183,22 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
   try {
     checkpoint = JSON.parse(await readFile(checkpointFile, 'utf8')) as Checkpoint;
     if (checkpoint.selected.length !== 1 || checkpoint.selected[0] !== provider) throw new Error(`Checkpoint for ${output} belongs to ${checkpoint.selected.join(', ')}; keeping its files unchanged.`);
+    if (!checkpoint.snapshots?.length) {
+      const snapshots = await loadSnapshots();
+      const priorSnapshotId = checkpoint.endpoint.match(/(CC-MAIN-[\w-]+)-index/)?.[1] ?? snapshots[0].id;
+      checkpoint.snapshots = snapshots;
+      checkpoint.completedDomains = checkpoint.completedDomains.map((key) => `${priorSnapshotId}|${key}`);
+      if (checkpoint.current) checkpoint.current.snapshotId ??= priorSnapshotId;
+      await saveCheckpoint(checkpointFile, checkpoint);
+    }
+    checkpoint.failedDomains ??= [];
     const partialLines = (await readFile(tempOutput, 'utf8')).split(/\r?\n/);
     for (const line of partialLines) {
       if (!line.trim()) continue;
       const board = JSON.parse(line) as Board;
       found.set(`${board.provider}:${board.board_identifier.toLowerCase()}`, board);
     }
-    console.log(`Resuming ${found.size} boards from the checkpoint for ${checkpoint.endpoint}`);
+    console.log(`Resuming ${found.size} boards across ${checkpoint.snapshots.length} Common Crawl snapshot(s)`);
   } catch (error) {
     if (error instanceof Error && !('code' in error && error.code === 'ENOENT')) throw error;
     try {
@@ -192,10 +210,8 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
     } catch (outputError) {
       if (outputError instanceof Error && !('code' in outputError && outputError.code === 'ENOENT')) throw outputError;
     }
-    const collections = JSON.parse(await getText('https://index.commoncrawl.org/collinfo.json')) as Array<{ 'cdx-api'?: string }>;
-    const endpoint = collections[0]?.['cdx-api'];
-    if (!endpoint) throw new Error('Common Crawl did not return an index API URL.');
-    checkpoint = { endpoint, selected, completedDomains: [], scannedRows: 0 };
+    const snapshots = await loadSnapshots();
+    checkpoint = { endpoint: snapshots[0].endpoint, snapshots, selected, completedDomains: [], failedDomains: [], scannedRows: 0 };
     await rm(tempOutput, { force: true });
     await writeFile(tempOutput, '');
     await saveCheckpoint(checkpointFile, checkpoint);
@@ -203,24 +219,32 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
   const writer = createWriteStream(tempOutput, { encoding: 'utf8', flags: 'a' });
   await once(writer, 'open');
   try {
-    console.log(`Using Common Crawl index: ${checkpoint.endpoint}`);
+    console.log(`Scanning ${checkpoint.snapshots!.length} Common Crawl snapshot(s), newest ${checkpoint.snapshots![0].id}, oldest ${checkpoint.snapshots!.at(-1)!.id}`);
     for (const provider of selected) {
-      for (const domain of domains[provider]) {
-        const domainKey = `${provider}|${domain}`;
-        if (checkpoint.completedDomains.includes(domainKey)) { console.log(`Already exhausted ${provider} · ${domain}; skipping`); continue; }
-        const resume = checkpoint.current?.provider === provider && checkpoint.current.domain === domain ? checkpoint.current : undefined;
+      for (const snapshot of checkpoint.snapshots!) for (const domain of domains[provider]) {
+        const domainKey = `${snapshot.id}|${provider}|${domain}`;
+        checkpoint.endpoint = snapshot.endpoint;
+        if (checkpoint.completedDomains.includes(domainKey)) { console.log(`Already exhausted ${snapshot.id} · ${provider} · ${domain}; skipping`); continue; }
+        checkpoint.failedDomains = checkpoint.failedDomains!.filter((failed) => failed !== domainKey);
+        const resume = checkpoint.current?.snapshotId === snapshot.id && checkpoint.current.provider === provider && checkpoint.current.domain === domain ? checkpoint.current : undefined;
         let page = resume?.nextPage ?? 0;
         let priorPageHash = resume?.lastPageHash ?? '';
-        checkpoint.current = { provider, domain, nextPage: page, lastPageHash: priorPageHash || undefined };
+        checkpoint.current = { snapshotId: snapshot.id, provider, domain, nextPage: page, lastPageHash: priorPageHash || undefined };
         await saveCheckpoint(checkpointFile, checkpoint);
-        console.log(`Scanning ${provider} · ${domain}`);
+        console.log(`Scanning ${snapshot.id} · ${provider} · ${domain}`);
+        let deferred = false;
         while (page < 20_000) {
           const query = new URLSearchParams({ url: domain, matchType: 'domain', output: 'json', fl: 'url', pageSize: '1', page: String(page) });
-          const label = `Common Crawl ${provider}/${domain} page ${page}`;
+          const label = `Common Crawl ${snapshot.id} ${provider}/${domain} page ${page}`;
           let pageLines: string[];
-          try { pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, label); }
+          try { pageLines = await pageLinesWithRetry(`${snapshot.endpoint}?${query}`, label); }
           catch (error) {
-            if (!isPageExhaustion(error, page)) throw error;
+            if (!isPageExhaustion(error, page)) {
+              checkpoint.failedDomains!.push(domainKey); checkpoint.current = undefined; deferred = true;
+              console.warn(`Deferring ${snapshot.id} · ${provider} · ${domain} after page ${page} failed: ${error instanceof Error ? error.message : String(error)}`);
+              await saveCheckpoint(checkpointFile, checkpoint);
+              break;
+            }
             pageLines = [];
           }
           if (!pageLines.length) {
@@ -229,14 +253,21 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
             for (let confirmation = 1; confirmation <= 2 && !pageLines.length; confirmation += 1) {
               await new Promise((resolve) => setTimeout(resolve, 1_000));
               try {
-                pageLines = await pageLinesWithRetry(`${checkpoint.endpoint}?${query}`, `${label} confirmation ${confirmation}/2`);
+                pageLines = await pageLinesWithRetry(`${snapshot.endpoint}?${query}`, `${label} confirmation ${confirmation}/2`);
               } catch (error) {
-                if (!isPageExhaustion(error, page)) throw error;
+                if (!isPageExhaustion(error, page)) {
+                  checkpoint.failedDomains!.push(domainKey); checkpoint.current = undefined; deferred = true;
+                  console.warn(`Deferring ${snapshot.id} · ${provider} · ${domain} while confirming page ${page}: ${error instanceof Error ? error.message : String(error)}`);
+                  await saveCheckpoint(checkpointFile, checkpoint);
+                  break;
+                }
                 pageLines = [];
               }
+              if (deferred) break;
             }
+            if (deferred) break;
             if (!pageLines.length) {
-              console.log(`Common Crawl index exhaustion confirmed by 3 empty responses for ${provider} · ${domain} at page ${page}; scanned ${page} page(s)`);
+              console.log(`Common Crawl index exhaustion confirmed by 3 empty responses for ${snapshot.id} · ${provider} · ${domain} at page ${page}; scanned ${page} page(s)`);
               checkpoint.completedDomains.push(domainKey); checkpoint.current = undefined;
               await saveCheckpoint(checkpointFile, checkpoint);
               break;
@@ -264,13 +295,15 @@ async function exportProvider(provider: Provider, output: string, overwrite: boo
           console.log(`Page ${page + 1}: ${pageLines.length} index rows, ${added} new boards, ${found.size} unique total`);
           if (found.size === 0 && rejectedSamples.length) console.log(`No ${provider} boards recognized yet; sample index URLs: ${rejectedSamples.slice(-3).join(' | ')}`);
           page += 1;
-          checkpoint.current = { provider, domain, nextPage: page, lastPageHash: pageHash };
+          checkpoint.current = { snapshotId: snapshot.id, provider, domain, nextPage: page, lastPageHash: pageHash };
           await saveCheckpoint(checkpointFile, checkpoint);
           await new Promise((resolve) => setTimeout(resolve, 1_000));
           if (page === 20_000) throw new Error(`Reached the safety limit of 20,000 pages for ${domain}.`);
         }
+        if (deferred) continue;
       }
     }
+    if (checkpoint.failedDomains?.length) throw new Error(`Scanned available snapshots but ${checkpoint.failedDomains.length} snapshot/domain query(s) failed. Partial results and checkpoint are preserved; rerun to retry those entries.`);
     writer.end(); await once(writer, 'finish');
     if (checkpoint.scannedRows > 0 && found.size === 0) {
       throw new Error(`Scanned ${checkpoint.scannedRows} index rows for ${provider} but found no recognizable boards. Sample URLs: ${rejectedSamples.join(' | ') || '(none returned)'}`);
