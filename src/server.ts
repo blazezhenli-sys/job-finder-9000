@@ -404,11 +404,13 @@ const requirementSpecialties: Record<string, true> = {
 
 app.get('/api/companies/:id', async (request, reply) => {
   const id = (request.params as { id: string }).id;
-  const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
-  if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
   const section = (request.query as { section?: string }).section;
-  if (section === 'company') return { company: company.rows[0] };
   if (section) {
+    if (section === 'company') {
+      const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
+      if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
+      return { company: company.rows[0] };
+    }
     const queries: Record<string, string> = {
       boards: `SELECT b.*, b.current_role_count AS active_listing_count FROM job_boards b WHERE b.employer_id=$1 AND b.provider <> 'linkedin' ORDER BY b.status, b.provider, b.board_identifier`,
       summary: `SELECT e.active_listing_count, e.active_engineering AS active_engineering_count, e.new_listings_7d AS new_listing_count_7d, e.new_listings_30d AS new_listing_count_30d, e.remote_listing_count, e.contract_listing_count, (SELECT max(b.last_successful_poll) FROM job_boards b WHERE b.employer_id=e.id) AS last_successful_monitoring FROM employers e WHERE e.id=$1`,
@@ -440,8 +442,10 @@ app.get('/api/companies/:id', async (request, reply) => {
     const queryStartedAt = Date.now();
     const result = await pool.query(sql, [id]);
     if (section === 'events') request.log.info({ companyId: id, durationMs: Date.now() - queryStartedAt, rows: result.rowCount }, 'company events section loaded');
-    return { company: company.rows[0], [section]: result.rows };
+    return { [section]: result.rows };
   }
+  const company = await pool.query(`SELECT id, name, website, career_url, identity_domain, identity_name_source, identity_domain_source, identity_confidence, verified_domain, description, industry, headquarters, company_size, company_stage, employee_count, prospect_status, prospect_notes, follow_up_at, contacted_at, first_discovered_at, updated_at FROM employers WHERE id=$1`, [id]);
+  if (!company.rows[0]) return reply.code(404).send({ error: 'Company not found' });
   // Bound per-request query fan-out: all-at-once can exhaust Postgres shared
   // memory, while fully serial queries make a company page needlessly slow.
   let activeCompanyQueries = 0;
