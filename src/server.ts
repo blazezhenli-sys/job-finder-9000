@@ -611,7 +611,7 @@ app.get('/api/listing-poll-tasks', async (request) => {
       ROUND(EXTRACT(EPOCH FROM (COALESCE(t.completed_at, now()) - t.started_at)) * 1000)::int AS duration_ms`;
   const [active, history] = await Promise.all([
     pool.query(`WITH page AS (
-        SELECT t.*, ROW_NUMBER() OVER (ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at)::int AS queue_position
+        SELECT t.*
         FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id
         WHERE t.status IN ('queued', 'running') ${providerFilter}
         ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END, t.queued_at
@@ -632,7 +632,8 @@ app.get('/api/listing-poll-tasks', async (request) => {
       FROM page JOIN job_boards b ON b.id=page.board_id JOIN employers e ON e.id=b.employer_id
       ORDER BY page.completed_at DESC NULLS LAST`, [historyLimit, ...providerParams])
   ]);
-  return { active: active.rows, history: history.rows, tasks: [...active.rows, ...history.rows] };
+  const activeRows = active.rows.map((task, index) => ({ ...task, queue_position: index + 1 }));
+  return { active: activeRows, history: history.rows, tasks: [...activeRows, ...history.rows] };
 });
 
 app.get('/api/company-enrichment-tasks', async (request) => {
