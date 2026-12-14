@@ -401,14 +401,22 @@ async function pollListingLane(linkedInOnly: boolean) {
 }
 
 export async function pollListings() {
-  // Keep LinkedIn's RSSHub requests moving independently of a slow or backed-up ATS queue.
   await Promise.all([pollListingLane(false), pollListingLane(true)]);
 }
 
-export function startListingPolling(intervalMs: number) {
-  const poll = () => void pollListings().catch((error) => console.error('listing poll failed', error));
+function startListingLane(linkedInOnly: boolean, intervalMs: number) {
+  const laneName = linkedInOnly ? 'LinkedIn' : 'ATS listing';
+  const poll = () => void pollListingLane(linkedInOnly).catch((error) => console.error(`${laneName} poll failed`, error));
   poll();
   return setInterval(poll, intervalMs);
+}
+
+export function startListingPolling(intervalMs: number) {
+  return startListingLane(false, intervalMs);
+}
+
+export function startLinkedInListingPolling(intervalMs: number) {
+  return startListingLane(true, intervalMs);
 }
 
 export function listingNotificationEligibleForTest(analysis: ReturnType<typeof analyzeListing>, preferences: Awaited<ReturnType<typeof getPreferences>>) { return notificationEligible(analysis, preferences); }

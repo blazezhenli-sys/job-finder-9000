@@ -6,7 +6,7 @@ import { BlueskySource } from './sources/bluesky.js';
 import { HackerNewsSource } from './sources/hacker-news.js';
 import { XSearchSource } from './sources/x.js';
 import type { SourceAdapter } from './sources/types.js';
-import { startListingPolling } from './listings/service.js';
+import { startListingPolling, startLinkedInListingPolling } from './listings/service.js';
 import { startListingDiscovery } from './listings/discovery.js';
 import { backfillListingLocationSignals, backfillListingMetadata } from './listings/company.js';
 import { backfillListingCompensation } from './listings/salary.js';
@@ -19,6 +19,7 @@ import { scoreUnanalyzedCompanySocialPosts } from './company-social-analysis.js'
 let started = false;
 const sources: SourceAdapter[] = [];
 let listingTimer: NodeJS.Timeout | undefined;
+let linkedInListingTimer: NodeJS.Timeout | undefined;
 let discoveryTimer: NodeJS.Timeout | undefined;
 let analyticsTimer: NodeJS.Timeout | undefined;
 let classificationTimer: NodeJS.Timeout | undefined;
@@ -52,7 +53,10 @@ export async function startWorkers() {
   }
   setInterval(() => void deliverNotifications(), 15_000);
   setInterval(() => void removeExpired(), 60 * 60 * 1000);
-  if (config.enableListings) listingTimer = startListingPolling(config.listingsPollIntervalMs);
+  if (config.enableListings) {
+    listingTimer = startListingPolling(config.listingsPollIntervalMs);
+    linkedInListingTimer = startLinkedInListingPolling(config.listingsPollIntervalMs);
+  }
   if (config.enableListings && config.enableCompanyEnrichment) companyEnrichmentTimer = startCompanyEnrichment(config.companyEnrichmentIntervalMs);
   else if (config.enableListings) console.warn('[worker] Company enrichment disabled (ENABLE_COMPANY_ENRICHMENT=false)');
   if (config.enableCompanySocialActivity) companySocialTimer = startCompanySocialPolling(config.companySocialPollIntervalMs);
@@ -76,4 +80,4 @@ export async function startWorkers() {
   void deliverNotifications();
 }
 
-export function stopWorkers() { for (const source of sources) source.stop(); if (listingTimer) clearInterval(listingTimer); if (companyEnrichmentTimer) clearInterval(companyEnrichmentTimer); if (companySocialTimer) clearInterval(companySocialTimer); if (companySocialRsshubTimer) clearInterval(companySocialRsshubTimer); if (discoveryTimer) clearInterval(discoveryTimer); if (analyticsTimer) clearInterval(analyticsTimer); if (classificationTimer) clearInterval(classificationTimer); }
+export function stopWorkers() { for (const source of sources) source.stop(); if (listingTimer) clearInterval(listingTimer); if (linkedInListingTimer) clearInterval(linkedInListingTimer); if (companyEnrichmentTimer) clearInterval(companyEnrichmentTimer); if (companySocialTimer) clearInterval(companySocialTimer); if (companySocialRsshubTimer) clearInterval(companySocialRsshubTimer); if (discoveryTimer) clearInterval(discoveryTimer); if (analyticsTimer) clearInterval(analyticsTimer); if (classificationTimer) clearInterval(classificationTimer); }
