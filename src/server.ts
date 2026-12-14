@@ -344,10 +344,10 @@ app.get('/api/listing-departments', async (request) => {
 
 const companySorts: Record<string, string> = {
   name: 'lower(e.name) ASC',
-  engineering: 'COALESCE((SELECT sum(b.current_role_count) FROM job_boards b WHERE b.employer_id=e.id),0) DESC, lower(e.name) ASC',
+  engineering: 'active_listing_count DESC, lower(e.name) ASC',
   new: 'new_listings_7d DESC, lower(e.name) ASC',
   recent: 'latest_listing_date DESC NULLS LAST, lower(e.name) ASC',
-  score: `LEAST(100, COALESCE((SELECT sum(b.current_role_count) FROM job_boards b WHERE b.employer_id=e.id),0) * 3 + new_listings_7d * 10 + CASE WHEN latest_hiring_activity >= now() - interval '30 days' THEN 20 ELSE 0 END) DESC, lower(e.name) ASC`
+  score: `LEAST(100, active_listing_count * 3 + new_listings_7d * 10 + CASE WHEN latest_hiring_activity >= now() - interval '30 days' THEN 20 ELSE 0 END) DESC, lower(e.name) ASC`
 };
 
 app.get('/api/companies', async (request) => {
