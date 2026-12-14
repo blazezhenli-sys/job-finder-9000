@@ -43,8 +43,8 @@ async function boardRows(): Promise<JobBoard[]> {
   const result = await pool.query(`SELECT b.*, e.name AS employer_name, e.website AS company_website,
       e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at
     FROM job_boards b JOIN employers e ON e.id = b.employer_id WHERE b.status = 'active'
-    AND (b.last_successful_poll IS NULL OR b.last_successful_poll + (b.polling_interval_seconds * interval '1 second') <= now())
-    ORDER BY b.last_successful_poll NULLS FIRST, b.created_at`);
+    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (b.polling_interval_seconds * interval '1 second') <= now())
+    ORDER BY CASE WHEN b.provider='linkedin' THEN 0 ELSE 1 END, COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`);
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
     identityDomain: row.identity_domain, identityNameSource: row.identity_name_source, identityDomainSource: row.identity_domain_source, identityLastObservedAt: row.identity_last_observed_at,

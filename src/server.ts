@@ -487,7 +487,7 @@ app.patch('/api/listings/:id', async (request, reply) => {
   return result.rows[0];
 });
 
-app.get('/api/linkedin-searches', async () => ({ searches: (await pool.query(`SELECT s.*, b.id AS source_board_id, b.board_url, b.last_successful_poll, b.last_error, e.name AS employer_name, (SELECT count(*)::int FROM job_listings l WHERE l.board_id=b.id AND l.is_active) AS active_listing_count FROM linkedin_job_searches s JOIN job_boards b ON b.id=s.board_id JOIN employers e ON e.id=b.employer_id ORDER BY s.status, s.created_at DESC`)).rows }));
+app.get('/api/linkedin-searches', async () => ({ searches: (await pool.query(`SELECT s.*, b.id AS source_board_id, b.board_url, b.last_successful_poll, b.last_attempted_poll, b.last_error, e.name AS employer_name, (SELECT count(*)::int FROM job_listings l WHERE l.board_id=b.id AND l.is_active) AS active_listing_count FROM linkedin_job_searches s JOIN job_boards b ON b.id=s.board_id JOIN employers e ON e.id=b.employer_id ORDER BY s.status, s.created_at DESC`)).rows }));
 
 app.post('/api/linkedin-searches', async (request, reply) => {
   const body = request.body as { employerName?: string; keywords?: string; jobTypes?: string; experienceLevels?: string; routeParams?: string; pollingIntervalSeconds?: number };
