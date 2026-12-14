@@ -170,14 +170,17 @@ async function reconcileListingEmails(client: PoolClient, listingId: string, ema
 }
 
 async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typeof getPreferences>>, taskId: string): Promise<PollTaskResult> {
+  const pollStartedAt = Date.now();
   await pool.query(`UPDATE listing_poll_tasks SET status='running', started_at=now() WHERE id=$1`, [taskId]);
   events.emit('listing-task', { taskId, status: 'running', boardId: board.id, provider: board.provider, boardIdentifier: board.boardIdentifier });
+  if (board.provider === 'linkedin') console.info(`[worker] LinkedIn search poll started: ${board.boardIdentifier}`);
   const adapter = adapterFor(board.provider);
   await pool.query('UPDATE job_boards SET last_attempted_poll=now(), updated_at=now() WHERE id=$1', [board.id]);
   let listings: NormalizedJobListing[];
   try { listings = await adapter.fetch(board); }
   catch (error) {
     const message = await markFailure(board, error);
+    if (board.provider === 'linkedin') console.error(`[worker] LinkedIn search poll failed: ${message}`);
     const result = { status: 'failed' as const, listingsSeen: 0, newListings: 0, error: message };
     await finishPollTask(taskId, result);
     return result;
@@ -363,12 +366,16 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   if (observation.rows[0]) events.emit('company-activity', observation.rows[0]);
   const result = { status: 'completed' as const, listingsSeen: listings.length, newListings: newCount };
   await finishPollTask(taskId, result);
+  if (board.provider === 'linkedin') console.info(`[worker] LinkedIn search poll completed: ${listings.length} listings, ${newCount} new, ${Date.now() - pollStartedAt}ms`);
   events.emit('listings', { boardId: board.id, provider: board.provider, newCount, count: listings.length });
   return result;
 }
 
 async function pollListingLane(linkedInOnly: boolean) {
-  if (linkedInOnly ? pollingLinkedIn : polling) return;
+  if (linkedInOnly ? pollingLinkedIn : polling) {
+    if (linkedInOnly) console.warn('[worker] LinkedIn poll lane skipped: previous lane run is still active');
+    return;
+  }
   if (linkedInOnly) pollingLinkedIn = true;
   else polling = true;
   try {
@@ -381,15 +388,21 @@ async function pollListingLane(linkedInOnly: boolean) {
         AND board_id IN (SELECT id FROM job_boards WHERE ${taskProviderFilter})`);
     const preferences = await getPreferences();
     const queued = [];
-    for (const board of await boardRows(linkedInOnly)) {
+    const dueBoards = await boardRows(linkedInOnly);
+    if (linkedInOnly) console.info(`[worker] LinkedIn poll lane checked: ${dueBoards.length} due search(es)`);
+    for (const board of dueBoards) {
       const taskId = await queuePollTask(board);
       if (taskId) queued.push({ board, taskId });
+    }
+    if (linkedInOnly && queued.length < dueBoards.length) {
+      console.warn(`[worker] LinkedIn poll lane: ${dueBoards.length - queued.length} due search(es) already have an active poll task`);
     }
     if (queued.length) events.emit('listing-task', { status: 'queued', count: queued.length, lane: linkedInOnly ? 'linkedin' : 'boards' });
     await runWithConcurrency(queued, linkedInOnly ? 1 : config.listingsPollConcurrency, async ({ board, taskId }) => {
       try { await processBoard(board, preferences, taskId); }
       catch (error) {
         const message = await markFailure(board, error);
+        if (linkedInOnly) console.error(`[worker] LinkedIn search poll failed for ${board.boardIdentifier}: ${message}`);
         await finishPollTask(taskId, { status: 'failed', listingsSeen: 0, newListings: 0, error: message });
       }
     });
