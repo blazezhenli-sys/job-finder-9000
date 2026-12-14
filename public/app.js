@@ -334,7 +334,7 @@ function closeListingDrawer() { $('#drawer')?.classList.add('hidden'); }
 const navigationBaseShowView = showView;
 showView = function(view) {
   const previous = document.querySelector('.view.active')?.id?.replace(/^view-/, '');
-  if (previous && previous !== view && !appNavigation.handlingRoute) cancelObsoleteNavigationFetches();
+  if (previous && previous !== view) cancelObsoleteNavigationFetches();
   navigationBaseShowView(view);
   if (appNavigation.handlingRoute) return;
   const route = navigationRoute();
