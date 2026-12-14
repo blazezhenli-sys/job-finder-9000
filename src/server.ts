@@ -632,8 +632,7 @@ app.get('/api/listing-poll-tasks', async (request) => {
       FROM page JOIN job_boards b ON b.id=page.board_id JOIN employers e ON e.id=b.employer_id
       ORDER BY page.completed_at DESC NULLS LAST`, [historyLimit, ...providerParams])
   ]);
-  const activeRows = active.rows.map((task, index) => ({ ...task, queue_position: index + 1 }));
-  return { active: activeRows, history: history.rows, tasks: [...activeRows, ...history.rows] };
+  return { active: active.rows, history: history.rows, tasks: [...active.rows, ...history.rows] };
 });
 
 app.get('/api/company-enrichment-tasks', async (request) => {
