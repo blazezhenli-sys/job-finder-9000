@@ -5,7 +5,7 @@ INSERT INTO employers (name, website, identity_name_source, identity_domain_sour
 SELECT min(l.company_name), '', 'linkedin_job', 'legacy', '{}'::jsonb, 'low'
 FROM job_listings l
 JOIN job_boards b ON b.id=l.board_id
-WHERE b.provider='linkedin' AND b.provider_job_id IS NOT NULL AND b.provider_job_id <> '' AND b.id IS NOT NULL
+WHERE b.provider='linkedin' AND l.provider_job_id IS NOT NULL AND l.provider_job_id <> ''
   AND l.company_name IS NOT NULL AND btrim(l.company_name) <> ''
 GROUP BY lower(regexp_replace(btrim(l.company_name), '\s+', ' ', 'g'))
 ON CONFLICT (name, website) DO NOTHING;
