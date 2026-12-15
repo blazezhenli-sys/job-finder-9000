@@ -26,6 +26,8 @@ services:
   worker:
     build: .
     restart: unless-stopped
+    healthcheck:
+      disable: true
     env_file: .env
     command: ["node", "dist/worker-entry.js"]
     environment:
