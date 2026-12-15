@@ -12,6 +12,12 @@ services:
   app:
     build: .
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     env_file: .env
     command: ["node", "dist/server-entry.js"]
     environment:
@@ -27,7 +33,11 @@ services:
     build: .
     restart: unless-stopped
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "process.kill(1, 0)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     env_file: .env
     command: ["node", "dist/worker-entry.js"]
     environment:
