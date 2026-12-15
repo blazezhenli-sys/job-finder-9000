@@ -1,7 +1,7 @@
 import { pool } from '../db.js';
 import type { AtsProvider, NormalizedJobListing } from '../types.js';
 
-export const LISTING_CLASSIFICATION_VERSION = 3;
+export const LISTING_CLASSIFICATION_VERSION = 4;
 
 export const jobCategoryLabels: Record<string, string> = {
   software_engineering: 'Software engineering',
@@ -125,8 +125,8 @@ export function extractListingTechnologies(listing: ListingText): string[] {
 
 export function classifyJobCategory(listing: ListingText, specialties = classifyEngineeringSpecialties(listing)): string {
   const text = body(listing);
-  if (specialties.some((specialty) => ['backend_api', 'frontend', 'full_stack', 'mobile', 'security', 'qa_testing', 'embedded_systems', 'other_software'].includes(specialty))) return 'software_engineering';
   if (specialties.includes('infrastructure_devops') || specialties.includes('platform_infrastructure')) return 'it_infrastructure';
+  if (specialties.some((specialty) => ['backend_api', 'frontend', 'full_stack', 'mobile', 'security', 'qa_testing', 'embedded_systems', 'other_software'].includes(specialty))) return 'software_engineering';
   if (specialties.includes('data_engineering') || specialties.includes('machine_learning_ai')) return 'data_analytics';
   const domainPatterns: Array<[string, RegExp]> = [
     ['healthcare', /\b(registered nurse|nurse practitioner|nursing|psychiatric|psychiatrist|mental health|behavior technician|registered behavior technician|\brbt\b|\bbcba\b|behavior analyst|care manager|caregiver|auxiliaire de vie|aide à domicile|physician|clinical|patient care|medical assistant|\bcna\b|physical therapist|occupational therapist|dental hygienist|social worker|lcsw)\b/i],

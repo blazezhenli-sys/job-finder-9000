@@ -8,7 +8,7 @@ import { sendTestEmail } from './notifications.js';
 import { events, processPost } from './pipeline-service.js';
 import { cancelDiscoveryJob, createUploadedDiscoveryJob, getDiscoveryJobs, parseBoardUpload } from './listings/discovery.js';
 import { calculateProspectScore, engineeringSpecialtyLabels } from './listings/company.js';
-import { getMarketCurrent, getMarketSummary, marketWhere, type MarketQuery } from './listings/market.js';
+import { getMarketCurrent, getMarketSummary, marketWhere, requestedCategories, requestedValues, type MarketQuery } from './listings/market.js';
 import { jobCategoryLabels, LISTING_CLASSIFICATION_VERSION, loadTechnologyTaxonomy } from './listings/classification.js';
 import { getMarketDashboard, getMarketTrends } from './listings/analytics.js';
 import type { AtsProvider, AuthorClassification, JobListingStatus, NormalizedPost, OpportunityStatus, SignalCategory } from './types.js';
@@ -294,15 +294,17 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
 }
 
 app.get('/api/listings', async (request) => {
-  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string; department?: string; category?: string; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string; fields?: string; includeTotal?: string };
+  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string | string[]; department?: string; category?: string | string[]; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string; fields?: string; includeTotal?: string };
   const values: unknown[] = []; const conditions: string[] = [];
   if (provider(query.provider)) { values.push(query.provider); conditions.push(`l.provider = $${values.length}`); }
   if (query.status && listingStatuses.includes(query.status as JobListingStatus)) { values.push(query.status); conditions.push(`l.status = $${values.length}`); }
   if (query.employer) { values.push(`%${query.employer}%`); conditions.push(`e.name ILIKE $${values.length}`); }
   if (query.employerId) { values.push(query.employerId); conditions.push(`e.id = $${values.length}`); }
-  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size = $${values.length}`); }
+  const companySizes = requestedValues(query.companySize).filter((value) => ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(value));
+  if (companySizes.length) { values.push(companySizes); conditions.push(`e.company_size = ANY($${values.length}::text[])`); }
   if (query.department) { values.push(`%${query.department}%`); conditions.push(`l.department ILIKE $${values.length}`); }
-  if (query.category) { values.push(query.category); conditions.push(`COALESCE(NULLIF(l.job_category,''),'unknown') = $${values.length}`); }
+  const categories = requestedCategories(query.category);
+  if (categories.length) { values.push(categories); conditions.push(`COALESCE(NULLIF(l.job_category,''),'unknown') = ANY($${values.length}::text[])`); }
   if (query.specialty) { values.push(query.specialty); conditions.push(`l.engineering_specialties ? $${values.length}`); }
   if (query.technology) { values.push(query.technology); conditions.push(`l.technologies ? $${values.length}`); }
   if (query.region) { if (query.region.toLowerCase() === 'unknown') conditions.push(`jsonb_array_length(COALESCE(l.location_signals->'regions','[]'::jsonb)) = 0`); else { values.push(query.region); conditions.push(`l.location_signals->'regions' ? $${values.length}`); } }
@@ -372,7 +374,7 @@ const companySorts: Record<string, string> = {
 };
 
 app.get('/api/companies', async (request) => {
-  const query = request.query as { q?: string; provider?: string; specialty?: string; remote?: string; contract?: string; prospectStatus?: string; companySize?: string; sort?: string; limit?: string; offset?: string };
+  const query = request.query as { q?: string; provider?: string; specialty?: string; remote?: string; contract?: string; prospectStatus?: string; companySize?: string | string[]; sort?: string; limit?: string; offset?: string };
   const values: unknown[] = [];
   const conditions: string[] = [];
   if (query.q?.trim()) { values.push(`%${query.q.trim()}%`); conditions.push(`e.name ILIKE $${values.length}`); }
@@ -381,7 +383,8 @@ app.get('/api/companies', async (request) => {
   if (query.remote === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id AND filter_l.is_active AND filter_l.remote_mode='remote')`);
   if (query.contract === 'true') conditions.push(`EXISTS (SELECT 1 FROM job_listings filter_l WHERE COALESCE(filter_l.employer_id,(SELECT fb.employer_id FROM job_boards fb WHERE fb.id=filter_l.board_id))=e.id AND filter_l.is_active AND lower(filter_l.employment_type) LIKE '%contract%')`);
   if (query.prospectStatus && ['unreviewed', 'interesting', 'contacted', 'follow_up', 'not_interested'].includes(query.prospectStatus)) { values.push(query.prospectStatus); conditions.push(`e.prospect_status=$${values.length}`); }
-  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size=$${values.length}`); }
+  const companySizes = requestedValues(query.companySize).filter((value) => ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(value));
+  if (companySizes.length) { values.push(companySizes); conditions.push(`e.company_size = ANY($${values.length}::text[])`); }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const offset = Math.max(0, Number(query.offset) || 0);

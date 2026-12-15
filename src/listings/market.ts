@@ -4,11 +4,11 @@ import { LISTING_CLASSIFICATION_VERSION } from './classification.js';
 export type MarketQuery = {
   active?: string;
   provider?: string;
-  category?: string;
+  category?: string | string[];
   specialty?: string;
   technology?: string;
   employer?: string;
-  companySize?: string;
+  companySize?: string | string[];
   q?: string;
   region?: string;
   country?: string;
@@ -33,6 +33,15 @@ const providers = ['greenhouse', 'ashby', 'lever', 'remotive', 'adzuna'];
 const workModes = ['remote', 'hybrid', 'onsite', 'unknown'];
 const eligibilityModes = ['worldwide', 'regional', 'country_specific', 'unknown'];
 
+export function requestedCategories(value: unknown): string[] {
+  return requestedValues(value);
+}
+
+export function requestedValues(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  return [...new Set(values.flatMap((item) => typeof item === 'string' ? item.split(',') : []).map((item) => item.trim()).filter(Boolean))];
+}
+
 function finiteNumber(value: unknown): number | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
@@ -42,11 +51,13 @@ export function marketWhere(query: MarketQuery, values: unknown[], alias = 'l'):
   const conditions: string[] = [];
   if (query.active !== 'all') conditions.push(`${alias}.is_active = ${query.active === 'false' ? 'false' : 'true'}`);
   if (query.provider && providers.includes(query.provider)) { values.push(query.provider); conditions.push(`${alias}.provider = $${values.length}`); }
-  if (query.category) { values.push(query.category); conditions.push(`COALESCE(NULLIF(${alias}.job_category, ''), 'unknown') = $${values.length}`); }
+  const categories = requestedCategories(query.category);
+  if (categories.length) { values.push(categories); conditions.push(`COALESCE(NULLIF(${alias}.job_category, ''), 'unknown') = ANY($${values.length}::text[])`); }
   if (query.specialty) { values.push(query.specialty); conditions.push(`${alias}.engineering_specialties ? $${values.length}`); }
   if (query.technology) { values.push(query.technology); conditions.push(`${alias}.technologies ? $${values.length}`); }
   if (query.employer) { values.push(`%${query.employer}%`); conditions.push(`e.name ILIKE $${values.length}`); }
-  if (query.companySize && ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(query.companySize)) { values.push(query.companySize); conditions.push(`e.company_size = $${values.length}`); }
+  const companySizes = requestedValues(query.companySize).filter((value) => ['micro','small','medium','large','enterprise','mega_enterprise','unknown'].includes(value));
+  if (companySizes.length) { values.push(companySizes); conditions.push(`e.company_size = ANY($${values.length}::text[])`); }
   if (query.q) { values.push(query.q); conditions.push(`to_tsvector('simple', coalesce(${alias}.title, '') || ' ' || coalesce(${alias}.description, '')) @@ plainto_tsquery('simple', $${values.length})`); }
   if (query.region) { values.push(query.region); conditions.push(`${alias}.location_signals->'regions' ? $${values.length}`); }
   if (query.country) { values.push(query.country); conditions.push(`(${alias}.location_signals->'countries' ? $${values.length} OR ${alias}.location_signals->'locations' ? $${values.length})`); }
