@@ -31,6 +31,11 @@ function workMode(text: string, explicit?: unknown): WorkMode {
 
 function stringValue(value: unknown): string { return typeof value === 'string' ? value.trim() : ''; }
 
+function hasJobDescription(value: Record<string, unknown>): boolean {
+  const description = stringValue(value.descriptionHtml || value.description || value.full_description || value.jobDescription || value.content || value.descriptionText || value.Job_Description);
+  return Boolean(description && stripListingHtml(description));
+}
+
 export type NormalizedCompensation = { min?: number; max?: number; currency?: string; period?: string; estimated?: boolean; description?: string };
 
 function numericValue(value: unknown): number | undefined {
@@ -249,6 +254,44 @@ function mapped(value: Record<string, unknown>, provider: AtsProvider): Normaliz
   const title = value.title || value.name || value.jobTitle || value.position_name || value.Posting_Title || value.Job_Opening_Name;
   return { providerJobId: String(id), companyName: stringValue(value.companyName || value.company || value.organizationName), title: stringValue(title), descriptionHtml: html, description, department: stringValue(value.department || value.departmentLabel || value.category || value.departmentName), team: stringValue(value.team), location, secondaryLocations: [], remoteMode: workMode([location, description].join('\n'), value.workplaceType || value.remoteType || (value.telecommuting ? 'remote' : undefined)), employmentType: stringValue(value.employmentType || value.employmentStatusLabel || value.type || value.timeType || value.employment_type || value.Job_Type), compensation: compensationForAts(provider, value, description), applicationUrl: url, originalUrl: stringValue(value.jobUrl || value.url || value.externalPath || url), publishedAt: date(value.publishedAt || value.postedOn || value.datePosted || value.createdAt || value.first_published || value.postingDate || value.published_on || value.Date_Opened), updatedAt: date(value.updatedAt || value.modifiedAt || value.updated_at), raw: value };
 }
+
+function decodeXmlText(value: string): string {
+  const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#x([\da-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(parseInt(decimal, 10)))
+    .replace(/&(amp|lt|gt|quot|apos|nbsp);/gi, (match, entity: string) => entities[entity.toLowerCase()] ?? match);
+}
+
+function xmlField(source: string, name: string): string {
+  const match = source.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`, 'i'));
+  return match ? decodeXmlText(match[1].trim()) : '';
+}
+
+export function parseJazzHrFeed(feed: string): NormalizedJobListing[] | null {
+  if (!/<jobs(?:\s[^>]*)?>/i.test(feed)) return null;
+  const jobs = [...feed.matchAll(/<job(?:\s[^>]*)?>([\s\S]*?)<\/job\s*>/gi)].map(([, source]) => {
+    const city = xmlField(source, 'city');
+    const state = xmlField(source, 'state');
+    const country = xmlField(source, 'country');
+    const url = xmlField(source, 'url');
+    return mapped({
+      id: xmlField(source, 'id'),
+      title: xmlField(source, 'title'),
+      description: xmlField(source, 'description'),
+      department: xmlField(source, 'department'),
+      location: [city, state, country].filter(Boolean).join(', '),
+      employmentType: xmlField(source, 'type'),
+      seniority: xmlField(source, 'experience'),
+      jobUrl: url,
+      applicationUrl: url,
+      companyName: xmlField(source, 'company'),
+    }, 'jazzhr');
+  });
+  return jobs.filter((job) => job.title && job.providerJobId);
+}
+
 function htmlJobs(html: string): Record<string, unknown>[] {
   const sf = /jobDisplayShell/i.test(html) ? html : '';
   if (sf) {
@@ -272,7 +315,7 @@ export function parseAdditionalJobs(provider: AtsProvider, payload: unknown): No
   const root = record(payload); let rows: Record<string, unknown>[] = [];
   if (typeof payload === 'string') rows = htmlJobs(payload);
   else if (provider === 'workday') rows = objects(root?.jobPostings).map((j) => ({ ...j, id: j.externalPath || j.jobReqId, title: j.title, description: j.jobDescription, location: j.location, jobUrl: j.externalUrl || j.externalPath, employmentType: j.timeType, postedOn: j.startDate }));
-  else if (provider === 'zoho_recruit') rows = objects(root?.jobs).map((j) => ({ ...j, id: j.id || j.Job_Opening_ID, title: j.Posting_Title || j.Job_Opening_Name, description: j.Job_Description, location: [j.City, j.State, j.Country].filter(Boolean).join(', '), jobUrl: j.url || j.Job_Url, employmentType: j.Job_Type, postedOn: j.Date_Opened }));
+  else if (provider === 'zoho_recruit') rows = objects(root?.data || root?.jobs).map((j) => ({ ...j, id: j.id || j.Job_Opening_ID, title: j.Posting_Title || j.Job_Opening_Name, description: j.Job_Description, location: [j.City, j.State, j.Country].filter(Boolean).join(', '), jobUrl: j.$url || j.url || j.Job_Url, employmentType: j.Job_Type, seniority: j.Work_Experience, remoteType: j.Remote_Job, postedOn: j.Date_Opened, compensation: j.Salary }));
   else if (provider === 'manatal') rows = objects(root?.results || root?.jobs || root?.data);
   else if (provider === 'workable') rows = objects(root?.jobs || root?.results || root?.jobListings);
   else if (provider === 'bamboohr') rows = objects(root?.result || root?.jobs).map((j) => ({ ...j, title:j.jobOpeningName || j.title, description:j.description || j.jobDescription, location:j.location || j.city, id:j.id || j.jobId }));
@@ -292,19 +335,78 @@ export class AdditionalAdapter implements AtsAdapter {
         const rows = await Promise.all(rawRows.map(async (job) => {
           const path = stringValue(job.externalPath);
           let info: Record<string, unknown> = {};
-          if (path) { try { info = record(await json(`${base}${path.startsWith('/') ? path : `/${path}`}`))?.jobPostingInfo as Record<string, unknown> ?? {}; } catch {} }
+          if (path && !hasJobDescription(job)) { try { info = record(await json(`${base}${path.startsWith('/') ? path : `/${path}`}`))?.jobPostingInfo as Record<string, unknown> ?? {}; } catch {} }
           return mapped({ ...job, ...info, id: job.externalPath || job.jobReqId, title: info.title || job.title, description: info.jobDescription || job.jobDescription, location: info.location || job.locationsText || job.location, jobUrl: info.externalUrl || `https://${host}${path}`, employmentType: info.timeType || job.timeType, postedOn: info.startDate || job.postedOn }, this.provider);
         }));
         all.push(...rows.filter((job) => job.title && job.providerJobId)); if (rawRows.length < 20) break;
       }
       return all;
     }
-    if (this.provider === 'workable') { const account=record(await json(`https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(id)}`)); const companyName=stringValue(account?.name); const jobs=objects(account?.jobs).map((job)=>({ ...job, companyName:job.companyName||companyName, applicationUrl:job.application_url||job.applicationUrl, jobUrl:job.url||job.jobUrl, locationText:[job.city,job.state,job.country].filter(Boolean).join(', '), postedOn:job.published_on||job.posted_on })); return parseAdditionalJobs(this.provider,{jobs}); }
-    if (this.provider === 'bamboohr') { const result = await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/list`); const root=record(result); const rows=objects(root?.result); const details=await Promise.all(rows.map(async (j) => { const detailRoot=await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/${encodeURIComponent(String(j.id))}/detail`); const detail=record(record(record(detailRoot)?.result)?.jobOpening) ?? {}; return { ...j, ...detail, id:j.id, title:detail.jobOpeningName || j.jobOpeningName || j.title, description:detail.description || j.description, location:detail.location || j.location, department:detail.departmentLabel || j.departmentLabel, employmentType:detail.employmentStatusLabel || j.employmentStatusLabel, compensation:detail.compensation, datePosted:detail.datePosted, jobUrl:detail.jobOpeningShareUrl || `https://${id}.bamboohr.com/careers/${j.id}` }; })); return details.map((j)=>mapped(j,this.provider)).filter((j)=>j.title&&j.providerJobId); }
+    if (this.provider === 'workable') {
+      const accountUrl = `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(id)}`;
+      const account = record(await json(accountUrl));
+      const summaryJobs = objects(account?.jobs);
+      let jobs = summaryJobs;
+      if (summaryJobs.length && summaryJobs.some((job) => !hasJobDescription(job))) {
+        try {
+          const detailedAccount = record(await json(`${accountUrl}?details=true`));
+          const detailedJobs = objects(detailedAccount?.jobs);
+          const byShortcode = new Map<string, Record<string, unknown>>(detailedJobs.map((job) => [stringValue(job.shortcode || job.code), job]));
+          jobs = summaryJobs.map((job) => {
+            if (hasJobDescription(job)) return job;
+            const details = byShortcode.get(stringValue(job.shortcode || job.code));
+            return details ? { ...job, ...details } : job;
+          });
+        } catch {}
+      }
+      const companyName = stringValue(account?.name);
+      const normalized = jobs.map((job) => ({ ...job, description: job.description || job.full_description, companyName: job.companyName || companyName, applicationUrl: job.application_url || job.applicationUrl, jobUrl: job.url || job.jobUrl, locationText: [job.city, job.state, job.country].filter(Boolean).join(', '), postedOn: job.published_on || job.posted_on }));
+      return parseAdditionalJobs(this.provider, { jobs: normalized });
+    }
+    if (this.provider === 'bamboohr') {
+      const result = await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/list`);
+      const root = record(result);
+      const rows = objects(root?.result);
+      const details = await Promise.all(rows.map(async (job) => {
+        if (hasJobDescription(job) || job.id == null) return job;
+        try {
+          const detailRoot = await json(`https://${encodeURIComponent(id)}.bamboohr.com/careers/${encodeURIComponent(String(job.id))}/detail`);
+          const detail = record(record(record(detailRoot)?.result)?.jobOpening) ?? {};
+          return { ...job, ...detail, id: job.id, title: detail.jobOpeningName || job.jobOpeningName || job.title, description: detail.description || job.description, location: detail.location || job.location, department: detail.departmentLabel || job.departmentLabel, employmentType: detail.employmentStatusLabel || job.employmentStatusLabel, compensation: detail.compensation, datePosted: detail.datePosted, jobUrl: detail.jobOpeningShareUrl || `https://${id}.bamboohr.com/careers/${job.id}` };
+        } catch { return job; }
+      }));
+      return details.map((job) => mapped(job, this.provider)).filter((job) => job.title && job.providerJobId);
+    }
     if (this.provider === 'manatal') { const rows: Record<string,unknown>[]=[]; for(let page=1;page<=100;page++){ const data=record(await json(`https://api.manatal.com/open/v3/career-page/${encodeURIComponent(id)}/jobs/?page=${page}&page_size=100`)); const items=objects(data?.results); rows.push(...items); if(!data?.next||!items.length) break; } return rows.map((j)=>{ const hash=stringValue(j.hash); const jobUrl=stringValue(j.career_page_url) || (hash ? `https://www.careers-page.com/${encodeURIComponent(id)}/job/${encodeURIComponent(hash)}` : ''); return mapped({ ...j, id:j.id||hash, title:j.position_name, jobUrl, description:j.description, location:j.location_display||[j.city,j.state,j.country].filter(Boolean).join(', '), employmentType:j.contract_details, remoteType:j.is_remote ? 'remote' : undefined },this.provider); }).filter((j)=>j.title&&j.providerJobId); }
-    if (this.provider === 'zoho_recruit') return parseAdditionalJobs(this.provider, await text(`https://${id}/jobs/Careers`));
+    if (this.provider === 'zoho_recruit') {
+      const host = id.startsWith('http') ? new URL(id).host : id;
+      const pageName = 'Careers';
+      const apiUrl = `https://${host}/recruit/v2/public/Job_Openings?pagename=${encodeURIComponent(pageName)}`;
+      let response: Record<string, unknown>;
+      try { response = record(await json(apiUrl)) ?? {}; }
+      catch { return parseAdditionalJobs(this.provider, await text(`https://${host}/jobs/${pageName}`)); }
+      const jobs = objects(response.data || response.jobs);
+      const enriched = await Promise.all(jobs.map(async (job) => {
+        if (hasJobDescription(job) || job.id == null) return job;
+        try {
+          const detailResponse = record(await json(`https://${host}/recruit/v2/public/Job_Openings/${encodeURIComponent(String(job.id))}?pagename=${encodeURIComponent(pageName)}`));
+          const detail = objects(detailResponse?.data)[0] ?? record(detailResponse?.data) ?? {};
+          return { ...job, ...detail };
+        } catch { return job; }
+      }));
+      return parseAdditionalJobs(this.provider, { data: enriched });
+    }
     if (this.provider === 'successfactors') return parseAdditionalJobs(this.provider, await text(id));
-    if (this.provider === 'jazzhr') return parseAdditionalJobs(this.provider, await text(id.startsWith('http') ? id : `https://${id}/apply`));
+    if (this.provider === 'jazzhr') {
+      const host = id.startsWith('http') ? new URL(id).host : id;
+      const slug = host.replace(/\.applytojob\.com$/i, '').split('.')[0];
+      try {
+        const feed = await text(`https://app.jazz.co/feeds/export/jobs/${encodeURIComponent(slug)}`);
+        const jobs = parseJazzHrFeed(feed);
+        if (jobs) return jobs;
+      } catch {}
+      return parseAdditionalJobs(this.provider, await text(`https://${host}/apply`));
+    }
     return [];
   }
 }
