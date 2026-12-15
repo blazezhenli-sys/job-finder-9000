@@ -416,7 +416,7 @@ async function pollListingLane(linkedInOnly: boolean) {
       if (taskId) queued.push({ board, taskId });
     }
     if (queued.length) events.emit('listing-task', { status: 'queued', count: queued.length, lane: linkedInOnly ? 'linkedin' : 'boards' });
-    await runWithConcurrency(queued, linkedInOnly ? 1 : config.listingsPollConcurrency, async ({ board, taskId }) => {
+    await runWithConcurrency(queued, config.listingsPollConcurrency, async ({ board, taskId }) => {
       try { await processBoard(board, preferences, taskId); }
       catch (error) {
         const message = await markFailure(board, error);

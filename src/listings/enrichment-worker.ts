@@ -24,21 +24,23 @@ function enrichmentWebsite(employer: EmployerEnrichmentCandidate): string {
 }
 
 async function finishTask(taskId: string, employerId: string, result: EnrichmentResult) {
+  const intervalMs = config.companyEnrichmentIntervalMs;
+  const intervalSql = `now() + ($2::text || ' milliseconds')::interval`;
   await pool.query(`UPDATE company_enrichment_tasks SET status=$2, completed_at=now(), links_found=$3, emails_found=$4, pages_fetched=$5, career_url=$6, error=$7, linkedin_status=$8, linkedin_employee_count=$9 WHERE id=$1`, [taskId, result.status, result.linksFound, result.emailsFound, result.pagesFetched, result.careerUrl ?? '', result.error ?? null, result.linkedinStatus ?? 'not_checked', result.employeeCount ?? null]);
   if (result.status === 'completed') {
-    await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_last_success_at=now(), social_enrichment_next_at=now() + interval '30 days', social_enrichment_error=NULL,
-      career_url=COALESCE(NULLIF($2,''), career_url), career_url_source=CASE WHEN $2='' THEN career_url_source ELSE 'company_homepage' END,
-      company_size=CASE WHEN company_size IN ('', 'unknown') AND $3 <> 'unknown' THEN $3 ELSE company_size END,
-      employee_count=COALESCE(employee_count, $4),
-      company_size_next_attempt_at=CASE WHEN $5::boolean THEN now() + interval '1 day' ELSE now() + interval '30 days' END,
-      updated_at=now() WHERE id=$1`, [employerId, result.careerUrl ?? '', result.companySize ?? 'unknown', result.employeeCount ?? null, result.companySizeRetryable ?? false]);
-    if (config.enableEmailExtraction) await pool.query(`UPDATE employers SET email_enrichment_last_attempted_at=now(), email_enrichment_last_success_at=now(), email_enrichment_next_at=now() + interval '30 days', email_enrichment_error=NULL, updated_at=now() WHERE id=$1`, [employerId]);
+    await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_last_success_at=now(), social_enrichment_next_at=${intervalSql}, social_enrichment_error=NULL,
+      career_url=COALESCE(NULLIF($3,''), career_url), career_url_source=CASE WHEN $3='' THEN career_url_source ELSE 'company_homepage' END,
+      company_size=CASE WHEN company_size IN ('', 'unknown') AND $4 <> 'unknown' THEN $4 ELSE company_size END,
+      employee_count=COALESCE(employee_count, $5),
+      company_size_next_attempt_at=${intervalSql},
+      updated_at=now() WHERE id=$1`, [employerId, intervalMs, result.careerUrl ?? '', result.companySize ?? 'unknown', result.employeeCount ?? null]);
+    if (config.enableEmailExtraction) await pool.query(`UPDATE employers SET email_enrichment_last_attempted_at=now(), email_enrichment_last_success_at=now(), email_enrichment_next_at=now() + ($2::text || ' milliseconds')::interval, email_enrichment_error=NULL, updated_at=now() WHERE id=$1`, [employerId, intervalMs]);
   } else {
-    await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_next_at=now() + interval '1 day', social_enrichment_error=$2,
-      company_size=CASE WHEN company_size IN ('', 'unknown') AND $3 <> 'unknown' THEN $3 ELSE company_size END,
-      employee_count=COALESCE(employee_count, $4), company_size_next_attempt_at=CASE WHEN $5::boolean THEN now() + interval '1 day' ELSE now() + interval '30 days' END,
-      updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed', result.companySize ?? 'unknown', result.employeeCount ?? null, result.companySizeRetryable ?? false]);
-    if (config.enableEmailExtraction) await pool.query(`UPDATE employers SET email_enrichment_last_attempted_at=now(), email_enrichment_next_at=now() + interval '1 day', email_enrichment_error=$2, updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed']);
+    await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_next_at=now() + ($3::text || ' milliseconds')::interval, social_enrichment_error=$2,
+      company_size=CASE WHEN company_size IN ('', 'unknown') AND $4 <> 'unknown' THEN $4 ELSE company_size END,
+      employee_count=COALESCE(employee_count, $5), company_size_next_attempt_at=now() + ($3::text || ' milliseconds')::interval,
+      updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed', intervalMs, result.companySize ?? 'unknown', result.employeeCount ?? null]);
+    if (config.enableEmailExtraction) await pool.query(`UPDATE employers SET email_enrichment_last_attempted_at=now(), email_enrichment_next_at=now() + ($3::text || ' milliseconds')::interval, email_enrichment_error=$2, updated_at=now() WHERE id=$1`, [employerId, result.error ?? 'Enrichment failed', intervalMs]);
   }
   events.emit('company-enrichment-task', { taskId, employerId, ...result });
 }
@@ -145,5 +147,5 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 
 export function startCompanyEnrichment(intervalMs: number) {
   void enrichCompanies().catch((error) => console.error('company enrichment failed', error));
-  return setInterval(() => void enrichCompanies().catch((error) => console.error('company enrichment failed', error)), intervalMs);
+  return setInterval(() => void enrichCompanies().catch((error) => console.error('company enrichment failed', error)), 60_000);
 }
