@@ -36,6 +36,18 @@ function hasJobDescription(value: Record<string, unknown>): boolean {
   return Boolean(description && stripListingHtml(description));
 }
 
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(items.length, Math.max(1, concurrency)) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index]!);
+    }
+  }));
+  return results;
+}
+
 export type NormalizedCompensation = { min?: number; max?: number; currency?: string; period?: string; estimated?: boolean; description?: string };
 
 function numericValue(value: unknown): number | undefined {
@@ -386,14 +398,17 @@ export class AdditionalAdapter implements AtsAdapter {
       try { response = record(await json(apiUrl)) ?? {}; }
       catch { return parseAdditionalJobs(this.provider, await text(`https://${host}/jobs/${pageName}`)); }
       const jobs = objects(response.data || response.jobs);
-      const enriched = await Promise.all(jobs.map(async (job) => {
+      let detailFailures = 0;
+      const enriched = await mapWithConcurrency(jobs, 6, async (job) => {
         if (hasJobDescription(job) || job.id == null) return job;
         try {
           const detailResponse = record(await json(`https://${host}/recruit/v2/public/Job_Openings/${encodeURIComponent(String(job.id))}?pagename=${encodeURIComponent(pageName)}`));
           const detail = objects(detailResponse?.data)[0] ?? record(detailResponse?.data) ?? {};
+          if (!hasJobDescription(detail)) detailFailures++;
           return { ...job, ...detail };
-        } catch { return job; }
-      }));
+        } catch { detailFailures++; return job; }
+      });
+      if (detailFailures) console.warn(`[worker] Zoho Recruit ${host}: detail lookup failed or returned no description for ${detailFailures}/${jobs.filter((job) => !hasJobDescription(job)).length} job(s)`);
       return parseAdditionalJobs(this.provider, { data: enriched });
     }
     if (this.provider === 'successfactors') return parseAdditionalJobs(this.provider, await text(id));
