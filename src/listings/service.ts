@@ -49,7 +49,7 @@ async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
     LEFT JOIN linkedin_job_searches s ON s.board_id = b.id
     WHERE b.status = 'active'
     ${providerFilter}
-    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (COALESCE(s.polling_interval_seconds, b.polling_interval_seconds) * interval '1 second') <= now())
+    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (COALESCE(s.polling_interval_seconds, b.polling_interval_seconds) * CASE WHEN (SELECT o.listings_seen FROM listing_board_observations o WHERE o.board_id=b.id ORDER BY o.observed_at DESC LIMIT 1)=0 THEN 5 ELSE 1 END * interval '1 second') <= now())
     ORDER BY COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`);
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
