@@ -56,6 +56,7 @@ export const config = {
   enableListings: bool(process.env.ENABLE_LISTINGS, true),
   // Scheduler cadence is fixed; due checks and per-board intervals control eligibility.
   listingsPollIntervalMs: 60_000,
+  listingsBoardEligibilityIntervalMs: process.env.LISTINGS_POLL_INTERVAL_MS === undefined ? null : Math.max(60_000, num(process.env.LISTINGS_POLL_INTERVAL_MS, 3_600_000)),
   listingsPollConcurrency: Math.min(32, Math.max(1, Math.floor(num(process.env.LISTINGS_POLL_CONCURRENCY, 10)))),
   enableEmailExtraction: bool(process.env.ENABLE_EMAIL_EXTRACTION, false),
   enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
