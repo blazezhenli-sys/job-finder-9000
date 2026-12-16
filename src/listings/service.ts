@@ -10,6 +10,7 @@ import { events } from '../pipeline-service.js';
 import { identityFromListings, normalizeCompanyDomain, normalizeCompanyName, resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveHtmlBoardIdentity, resolveManatalBoardIdentity, resolveWorkableBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
 import { resolveExistingBoardEmployer } from './employer-resolution.js';
 import { emailSourceKey, extractEmails } from './emails.js';
+import { withInferredSeniority } from './seniority.js';
 
 let polling = false;
 let pollingLinkedIn = false;
@@ -178,7 +179,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   const adapter = adapterFor(board.provider);
   await pool.query('UPDATE job_boards SET last_attempted_poll=now(), updated_at=now() WHERE id=$1', [board.id]);
   let listings: NormalizedJobListing[];
-  try { listings = await adapter.fetch(board); }
+  try { listings = (await adapter.fetch(board)).map(withInferredSeniority); }
   catch (error) {
     const message = await markFailure(board, error);
     const result = { status: 'failed' as const, listingsSeen: 0, newListings: 0, error: message };

@@ -17,6 +17,13 @@
   const categoryLabels = { software_engineering: 'Software engineering', it_infrastructure: 'IT / infrastructure', data_analytics: 'Data / analytics', healthcare: 'Healthcare', ai_safety: 'AI safety / evaluation', data_annotation: 'Data annotation', field_operations: 'Field operations', trades_maintenance: 'Trades / maintenance', gaming_entertainment: 'Gaming / entertainment', transportation_logistics: 'Transportation / logistics', travel_hospitality: 'Travel / hospitality', facilities: 'Facilities', retail: 'Retail', fitness_recreation: 'Fitness / recreation', product: 'Product', design: 'Design', sales: 'Sales', marketing: 'Marketing', operations: 'Operations', finance: 'Finance', customer_support: 'Customer support', other: 'Other', unknown: 'Unknown' };
   const facetLabels = { unknown: 'Unknown', worldwide: 'Worldwide', APAC: 'APAC', Asia: 'Asia', Europe: 'Europe', Americas: 'Americas', EMEA: 'EMEA' };
 
+  // Dashboard requests can settle after navigation or after an error view replaces
+  // the dashboard markup. Treat missing render targets as stale work.
+  function setText(selector, value) {
+    const element = view.querySelector(selector);
+    if (element) element.textContent = value;
+  }
+
   function today() { return new Date().toISOString().slice(0, 10); }
   function fromDate(days) { const value = new Date(); value.setUTCDate(value.getUTCDate() - days + 1); return value.toISOString().slice(0, 10); }
   function pct(value) { return Math.round(Number(value || 0) * 100) + '%'; }
@@ -235,7 +242,7 @@
   function renderRankings(data) {
     const rows = (data.rankings || []).slice(0, 20);
     const dimensionLabel = label(data.dimension, dimensionLabels);
-    document.querySelector('#market-ranking-title').textContent = dimensionLabel + ' mix';
+    setText('#market-ranking-title', dimensionLabel + ' mix');
     document.querySelector('#market-rankings').innerHTML = rows.length ? '<div class="market-ranking-header"><span>' + esc(dimensionLabel) + '</span><span>Active</span><span>Share</span><span>New</span><span>Change</span><span></span></div>' + rows.map((row) => '<div class="market-ranking-row ' + (state.focus === row.dimension_value ? 'selected' : '') + '"><button type="button" class="market-ranking-sector market-sector-key" data-sector="' + esc(row.dimension_value) + '">' + esc(label(row.dimension_value)) + '</button><span>' + Number(row.active_listings).toLocaleString() + '</span><span>' + pct(row.active_share) + '</span><span>+' + Number(row.new_listings).toLocaleString() + '</span><span class="' + (row.share_delta >= 0 ? 'positive' : 'negative') + '">' + delta(row.share_delta) + '</span><button type="button" class="button secondary market-evidence-button" data-sector="' + esc(row.dimension_value) + '">Evidence</button></div>').join('') : '<p class="subtle">No snapshots are available for this view yet.</p>';
   }
 
@@ -278,9 +285,9 @@
     const panel = document.querySelector('#market-evidence');
     panel.classList.remove('hidden');
     document.body.classList.add('market-evidence-open');
-    document.querySelector('#market-evidence-title').textContent = 'Signal evidence';
+    setText('#market-evidence-title', 'Signal evidence');
     document.querySelector('#market-evidence-open-listings').classList.add('hidden');
-    document.querySelector('#market-evidence-note').textContent = data.signal?.explanation || 'Listings and companies supporting this signal.';
+    setText('#market-evidence-note', data.signal?.explanation || 'Listings and companies supporting this signal.');
     document.querySelector('#market-evidence-companies').innerHTML = '<h3>Contributing employers</h3>' + ((data.companies || []).length ? data.companies.map((company) => '<div class="health-row"><a class="source-link market-evidence-company" href="#" data-company-id="' + esc(company.id) + '">' + esc(company.name) + '</a></div>').join('') : '<p class="subtle">No company evidence recorded.</p>');
     document.querySelector('#market-evidence-listings').innerHTML = '<h3>Supporting listings</h3>' + ((data.evidence || []).length ? data.evidence.map((listing) => '<div class="market-evidence-listing"><div><strong>' + esc(listing.title) + '</strong><div class="subtle">' + esc(listing.employer_name) + ' · ' + esc(listing.provider) + ' · ' + esc(listing.location || 'Location unknown') + '</div></div><a class="source-link" href="' + esc(listing.application_url || listing.original_url || '#') + '" target="_blank" rel="noreferrer">Source ↗</a></div>').join('') : '<p class="subtle">No listing evidence recorded.</p>');
     document.querySelector('#market-evidence-pagination').innerHTML = '';
@@ -300,14 +307,14 @@
       statMarkup(isFiltered ? 'Filtered openings' : 'Stable coverage', isFiltered ? Number(summary.active_listings || 0).toLocaleString() : Number(viewData.coverage?.stable_boards || 0).toLocaleString() + ' boards', isFiltered ? 'current listings matching filters' : Number(viewData.coverage?.monitored_boards || 0).toLocaleString() + ' monitored')
     ].join('');
     const categoryNote = viewData.dimension === 'category' ? ' · Unknown = no usable classification text; Other = text did not match the current taxonomy' : '';
-    document.querySelector('#market-dashboard-coverage').textContent = isFiltered ? 'Current filtered view · ' + Number(summary.active_listings || 0).toLocaleString() + ' active listings match the selected filters · historical snapshots are not filtered.' : (viewData.cohort === 'stable_28d' ? 'Stable cohort' : 'All observed boards') + ' · ' + viewData.from + ' → ' + viewData.to + ' · ' + Number(viewData.coverage?.snapshots || 0).toLocaleString() + ' snapshots · ' + (viewData.coverage?.coverage_note || 'Coverage note unavailable') + categoryNote;
+    setText('#market-dashboard-coverage', isFiltered ? 'Current filtered view · ' + Number(summary.active_listings || 0).toLocaleString() + ' active listings match the selected filters · historical snapshots are not filtered.' : (viewData.cohort === 'stable_28d' ? 'Stable cohort' : 'All observed boards') + ' · ' + viewData.from + ' → ' + viewData.to + ' · ' + Number(viewData.coverage?.snapshots || 0).toLocaleString() + ' snapshots · ' + (viewData.coverage?.coverage_note || 'Coverage note unavailable') + categoryNote);
     const shareNote = document.querySelectorAll('.market-chart-panel .subtle')[1];
     if (shareNote) shareNote.textContent = viewData.dimension === 'category' ? 'Each period totals 100% of the selected cohort.' : 'Relative share of classified observations; multi-label listings may overlap.';
     const volumeNote = document.querySelectorAll('.market-chart-panel .subtle')[0];
     if (volumeNote) volumeNote.textContent = isFiltered ? 'Current active openings matching the selected filters.' : 'Active observed openings over time.';
     const dimensionLabel = label(viewData.dimension, dimensionLabels);
-    document.querySelector('#market-volume-title').textContent = dimensionLabel + ' volume';
-    document.querySelector('#market-share-title').textContent = dimensionLabel + ' share';
+    setText('#market-volume-title', dimensionLabel + ' volume');
+    setText('#market-share-title', dimensionLabel + ' share');
     document.querySelector('#market-volume-chart').innerHTML = chartSvg(viewData, 'volume', dimensionLabel + ' volume over time');
     document.querySelector('#market-share-chart').innerHTML = chartSvg(viewData, 'share', dimensionLabel + ' share over time');
     document.querySelector('#market-volume-delta-chart').innerHTML = deltaSvg(viewData, 'volume', 'Volume change by sector');
@@ -342,7 +349,7 @@
         tooltip = chart.querySelector('.market-chart-tooltip');
       }
       chart.querySelectorAll('[data-tooltip]').forEach((target) => {
-        target.addEventListener('mouseenter', () => { tooltip.textContent = target.dataset.tooltip; tooltip.classList.add('visible'); });
+        target.addEventListener('mouseenter', () => { if (!tooltip.isConnected) return; tooltip.textContent = target.dataset.tooltip; tooltip.classList.add('visible'); });
         target.addEventListener('mousemove', (event) => {
           const bounds = chart.getBoundingClientRect();
           tooltip.style.left = Math.max(8, Math.min(event.clientX - bounds.left + 12, bounds.width - tooltip.offsetWidth - 8)) + 'px';
@@ -403,8 +410,8 @@
     const panel = document.querySelector('#market-evidence');
     panel.classList.remove('hidden');
     document.body.classList.add('market-evidence-open');
-    document.querySelector('#market-evidence-title').textContent = label(value) + ' evidence';
-    document.querySelector('#market-evidence-note').textContent = 'Current evidence matching the selected sector and period.';
+    setText('#market-evidence-title', label(value) + ' evidence');
+    setText('#market-evidence-note', 'Current evidence matching the selected sector and period.');
     const openListingsButton = document.querySelector('#market-evidence-open-listings');
     openListingsButton.classList.toggle('hidden', !['category', 'specialty', 'technology', 'region', 'country'].includes(state.dimension) || value === '__remaining');
     try {
