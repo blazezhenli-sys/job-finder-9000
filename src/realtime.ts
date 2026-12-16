@@ -6,7 +6,7 @@ import { events } from './pipeline-service.js';
 import { marketWhere, type MarketQuery } from './listings/market.js';
 import { hasPrivateApiKey } from './auth.js';
 
-export type RealtimeStream = 'listings' | 'posts' | 'company_activity';
+export type RealtimeStream = 'listings' | 'posts' | 'company_activity' | 'tasks';
 
 export type RealtimeFilters = Record<string, unknown>;
 
@@ -20,7 +20,8 @@ type Subscription = {
   queued: Array<{ event: string; data: unknown }>;
 };
 
-type SocketWithSubscriptions = WebSocket & { subscriptions?: Map<string, Subscription> };
+type SocketWithSubscriptions = WebSocket & { subscriptions?: Map<string, Subscription>; publicTasksOnly?: boolean };
+let taskNotificationReady: Promise<void> = Promise.resolve();
 
 const sourceValues = new Set(['bluesky', 'hacker_news', 'mastodon', 'reddit', 'x']);
 const signalCategories = new Set(['direct_hiring', 'service_request', 'employee_referral', 'firsthand_announcement', 'aggregated_listing', 'uncertain']);
@@ -47,7 +48,7 @@ export function normalizeHistoryLimit(value: unknown): number {
 export function validateRealtimeSubscription(value: unknown): { stream: RealtimeStream; filters: RealtimeFilters; history: number; id?: string } | { error: string } {
   const message = objectValue(value);
   if (message.action !== 'subscribe') return { error: 'action must be subscribe' };
-  if (message.stream !== 'listings' && message.stream !== 'posts' && message.stream !== 'company_activity') return { error: 'stream must be listings, posts, or company_activity' };
+  if (message.stream !== 'listings' && message.stream !== 'posts' && message.stream !== 'company_activity' && message.stream !== 'tasks') return { error: 'stream must be listings, posts, company_activity, or tasks' };
   if (message.id !== undefined && (!stringValue(message.id) || String(message.id).length > 100)) return { error: 'id must be a non-empty string of at most 100 characters' };
   if (message.filters !== undefined && (typeof message.filters !== 'object' || message.filters === null || Array.isArray(message.filters))) return { error: 'filters must be an object' };
   const history = numberValue(message.history);
@@ -157,7 +158,32 @@ function matches(stream: RealtimeStream, data: unknown, filters: RealtimeFilters
   const row = objectValue(data);
   if (stream === 'listings') return listingMatches(objectValue(row.listing ?? row), filters);
   if (stream === 'posts') return postMatches(row, filters);
-  return companyActivityMatches(row, filters);
+  return stream === 'company_activity' ? companyActivityMatches(row, filters) : true;
+}
+
+const taskTables = { listing: 'listing_poll_tasks', enrichment: 'company_enrichment_tasks', social: 'company_social_poll_tasks' } as const;
+type TaskKind = keyof typeof taskTables;
+const taskSelects: Record<TaskKind, string> = {
+  listing: `SELECT t.*, e.id AS employer_id, b.provider, b.board_identifier, b.board_url, e.name AS employer_name, ROUND(EXTRACT(EPOCH FROM (COALESCE(t.completed_at, now()) - t.started_at)) * 1000)::int AS duration_ms FROM listing_poll_tasks t JOIN job_boards b ON b.id=t.board_id JOIN employers e ON e.id=b.employer_id`,
+  enrichment: `SELECT t.*, e.name AS employer_name, e.website AS company_website, ROUND(EXTRACT(EPOCH FROM (COALESCE(t.completed_at, now()) - t.started_at)) * 1000)::int AS duration_ms FROM company_enrichment_tasks t JOIN employers e ON e.id=t.employer_id`,
+  social: `SELECT t.*, e.name AS employer_name, ROUND(EXTRACT(EPOCH FROM (COALESCE(t.completed_at, now()) - t.started_at)) * 1000)::int AS duration_ms FROM company_social_poll_tasks t JOIN employers e ON e.id=t.employer_id`
+};
+
+async function taskSnapshot() {
+  const results = await Promise.all((Object.keys(taskTables) as TaskKind[]).map(async (kind) => {
+    const base = taskSelects[kind];
+    const [active, history] = await Promise.all([
+      pool.query(`${base} WHERE t.status IN ('queued','running') ORDER BY CASE t.status WHEN 'running' THEN 0 ELSE 1 END,t.queued_at LIMIT 500`),
+      pool.query(`${base} WHERE t.status IN ('completed','failed') ORDER BY t.completed_at DESC NULLS LAST LIMIT 100`)
+    ]);
+    return [kind, { active: active.rows, history: history.rows }] as const;
+  }));
+  return Object.fromEntries(results);
+}
+
+async function taskDetails(kind: TaskKind, id: string) {
+  const result = await pool.query(`${taskSelects[kind]} WHERE t.id=$1`, [id]);
+  return result.rows[0];
 }
 
 const listingSelect = `SELECT l.id, l.board_id, l.provider, l.provider_job_id, l.title, l.description, l.department, l.team, l.location,
@@ -293,6 +319,7 @@ async function sendEvent(socket: SocketWithSubscriptions, stream: RealtimeStream
 async function subscribe(socket: SocketWithSubscriptions, message: unknown): Promise<void> {
   const validated = validateRealtimeSubscription(message);
   if ('error' in validated) { sendJson(socket, { type: 'error', error: validated.error }); return; }
+  if (socket.publicTasksOnly && validated.stream !== 'tasks') { sendJson(socket, { type: 'error', error: 'This connection is limited to task updates' }); return; }
   const id = validated.id ?? randomUUID();
   const subscription: Subscription = { id, stream: validated.stream, filters: validated.filters, replaying: true, queued: [] };
   const subscriptions = socket.subscriptions ?? new Map<string, Subscription>();
@@ -300,6 +327,15 @@ async function subscribe(socket: SocketWithSubscriptions, message: unknown): Pro
   subscriptions.set(id, subscription);
   sendJson(socket, { type: 'subscribed', subscriptionId: id, stream: subscription.stream, history: validated.history, maxHistory: MAX_REALTIME_HISTORY });
   try {
+    if (subscription.stream === 'tasks') {
+      await taskNotificationReady;
+      const snapshot = await taskSnapshot();
+      if (subscriptions.get(id) !== subscription) return;
+      sendJson(socket, { type: 'task_snapshot', subscriptionId: id, stream: 'tasks', data: snapshot });
+      subscription.replaying = false;
+      for (const item of subscription.queued.splice(0)) sendJson(socket, { type: 'event', subscriptionId: id, stream: 'tasks', event: item.event, data: item.data });
+      return;
+    }
     const data = validated.history === 0 ? [] : subscription.stream === 'listings'
       ? await listingHistory(subscription.filters, validated.history)
       : subscription.stream === 'posts'
@@ -342,6 +378,21 @@ export function installRealtimeWebSocket(server: Server, privateApiKey: string):
   const onListing = (data: unknown) => sockets.forEach((socket) => sendEvent(socket, 'listings', data, 'changed'));
   const onPost = (data: unknown) => sockets.forEach((socket) => sendEvent(socket, 'posts', data, 'created'));
   const onCompanyActivity = (data: unknown) => sockets.forEach((socket) => sendEvent(socket, 'company_activity', data, 'activity'));
+  const listener = pool.connect().then(async (client) => {
+    await client.query('LISTEN task_queue_changes');
+    const onNotification = (message: { channel?: string; payload?: string }) => {
+      if (message.channel !== 'task_queue_changes' || !message.payload) return;
+      let payload: { kind?: TaskKind; id?: string; status?: string };
+      try { payload = JSON.parse(message.payload); } catch { return; }
+      if (!payload.kind || !Object.hasOwn(taskTables, payload.kind) || !payload.id) return;
+      void taskDetails(payload.kind, payload.id).then((task) => {
+        if (task) sockets.forEach((socket) => sendEvent(socket, 'tasks', { kind: payload.kind, task }, 'changed'));
+      }).catch((error) => console.error('[realtime] failed to load task update', error));
+    };
+    client.on('notification', onNotification);
+    return () => { client.off('notification', onNotification); client.release(); };
+  });
+  taskNotificationReady = listener.then(() => undefined);
   events.on('listing', onListing);
   events.on('opportunity', onPost);
   events.on('company-activity', onCompanyActivity);
@@ -349,13 +400,15 @@ export function installRealtimeWebSocket(server: Server, privateApiKey: string):
   const onUpgrade = (request: IncomingMessage, socket: import('node:net').Socket, head: Buffer) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
     if (url.pathname !== '/api/ws') return;
-    if (!hasPrivateApiKey(request.headers, privateApiKey)) {
+    const publicTasksOnly = url.searchParams.get('scope') === 'tasks';
+    if (!publicTasksOnly && !hasPrivateApiKey(request.headers, privateApiKey)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ApiKey realm="Hiring Signals"\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
     wss.handleUpgrade(request, socket, head, (client) => {
       const connected = client as SocketWithSubscriptions;
+      connected.publicTasksOnly = publicTasksOnly;
       sockets.add(connected);
       connected.subscriptions = new Map();
       sendJson(connected, { type: 'ready', protocol: 'hiring-signals.v1', maxHistory: MAX_REALTIME_HISTORY });
@@ -370,6 +423,7 @@ export function installRealtimeWebSocket(server: Server, privateApiKey: string):
     events.off('listing', onListing);
     events.off('opportunity', onPost);
     events.off('company-activity', onCompanyActivity);
+    void listener.then((close) => close()).catch(() => undefined);
     sockets.forEach((socket) => socket.close(1001, 'server shutting down'));
     sockets.clear();
     wss.close();

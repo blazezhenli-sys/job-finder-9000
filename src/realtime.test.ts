@@ -24,9 +24,15 @@ describe('realtime subscriptions', () => {
     });
   });
 
+  it('accepts the task stream without filters', () => {
+    expect(validateRealtimeSubscription({ action: 'subscribe', id: 'tasks-ui', stream: 'tasks' })).toEqual({
+      id: 'tasks-ui', stream: 'tasks', filters: {}, history: 0
+    });
+  });
+
   it('rejects invalid actions, streams, filters, and history', () => {
     expect(validateRealtimeSubscription({ action: 'listen', stream: 'posts' })).toEqual({ error: 'action must be subscribe' });
-    expect(validateRealtimeSubscription({ action: 'subscribe', stream: 'unknown' })).toEqual({ error: 'stream must be listings, posts, or company_activity' });
+    expect(validateRealtimeSubscription({ action: 'subscribe', stream: 'unknown' })).toEqual({ error: 'stream must be listings, posts, company_activity, or tasks' });
     expect(validateRealtimeSubscription({ action: 'subscribe', stream: 'posts', filters: [] })).toEqual({ error: 'filters must be an object' });
     expect(validateRealtimeSubscription({ action: 'subscribe', stream: 'posts', history: -1 })).toEqual({ error: 'history must be a non-negative number' });
   });
