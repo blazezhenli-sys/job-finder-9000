@@ -213,7 +213,7 @@ async function openCompany(id) {
   let sectionsRemaining = 11;
   renderAvailableSections();
   const sections = ['boards','summary','specialties','listings','activity','dailyActivity','signals','events','socialLinks','socialActivity','emails']; let next = 0;
-  const loadSection = async () => { while (next < sections.length && !controller.signal.aborted) { const section = sections[next++]; const result = await api(`/api/companies/${id}?section=${section}`, {signal: controller.signal}); if (controller.signal.aborted || controller !== companyProfileController) return; Object.assign(data, result); sectionsRemaining--; renderAvailableSections(); } };
+  const loadSection = async () => { while (next < sections.length && !controller.signal.aborted) { const section = sections[next++]; const result = await api(`/api/companies/${id}?section=${section}`, {signal: controller.signal}); if (controller.signal.aborted || controller !== companyProfileController) return; if (section === 'summary') result.summary = Array.isArray(result.summary) ? (result.summary[0] || {}) : (result.summary || {}); Object.assign(data, result); sectionsRemaining--; renderAvailableSections(); } };
   await Promise.all([loadSection(), loadSection()]);
   if (!controller.signal.aborted && controller === companyProfileController) $('#company-sections-loading')?.remove();
 }
