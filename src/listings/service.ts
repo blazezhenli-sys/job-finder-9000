@@ -11,6 +11,7 @@ import { identityFromListings, normalizeCompanyDomain, normalizeCompanyName, res
 import { resolveExistingBoardEmployer } from './employer-resolution.js';
 import { emailSourceKey, extractEmails } from './emails.js';
 import { withInferredSeniority } from './seniority.js';
+import { trackTask } from '../metrics.js';
 
 let polling = false;
 let pollingLinkedIn = false;
@@ -437,7 +438,7 @@ export async function pollListings() {
 
 function startListingLane(linkedInOnly: boolean, intervalMs: number) {
   const laneName = linkedInOnly ? 'LinkedIn' : 'ATS listing';
-  const poll = () => void pollListingLane(linkedInOnly).catch((error) => console.error(`${laneName} poll failed`, error));
+  const poll = () => void trackTask(linkedInOnly ? 'listing_poll_linkedin' : 'listing_poll_boards', () => pollListingLane(linkedInOnly)).catch((error) => console.error(`${laneName} poll failed`, error));
   poll();
   return setInterval(poll, intervalMs);
 }

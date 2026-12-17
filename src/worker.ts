@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { createWorkerMetricsServer, trackTask } from './metrics.js';
 import { migrate, startDeferredMigrations } from './db.js';
 import { deliverNotifications } from './notifications.js';
 import { processPost, removeExpired, updateHealth } from './pipeline-service.js';
@@ -28,6 +29,7 @@ let companySocialTimer: NodeJS.Timeout | undefined;
 let companySocialRsshubTimer: NodeJS.Timeout | undefined;
 let classificationReady: Promise<void> | undefined;
 let locationSignalsReady: Promise<void> | undefined;
+let metricsServer: ReturnType<typeof createWorkerMetricsServer> | undefined;
 
 export async function startWorkers() {
   if (started) return;
@@ -36,6 +38,11 @@ export async function startWorkers() {
     await migrate();
     await startDeferredMigrations();
   }
+  metricsServer = createWorkerMetricsServer();
+  await new Promise<void>((resolve, reject) => {
+    metricsServer!.once('error', reject);
+    metricsServer!.listen(config.workerMetricsPort, '0.0.0.0', resolve);
+  });
   if (config.enableListings && config.enableListingDiscovery) {
     console.warn('[worker] ATS board validation enabled; uploaded-board jobs only; queue poll every 15000ms');
     discoveryTimer = await startListingDiscovery();
@@ -46,13 +53,13 @@ export async function startWorkers() {
     if (config.enableHackerNews) sources.push(new HackerNewsSource());
     if (config.enableXPosts) sources.push(new XSearchSource());
   }
-  const processFeedPost = (post: Parameters<typeof processPost>[0], cursor?: string, recovered?: boolean) => processPost(post, cursor, recovered, { notify: false });
+  const processFeedPost = (post: Parameters<typeof processPost>[0], cursor?: string, recovered?: boolean) => trackTask('post_processing', () => processPost(post, cursor, recovered, { notify: false }));
   for (const source of sources) {
     void source.start(processFeedPost, (health) => void updateHealth(source.source, health))
       .catch((error) => updateHealth(source.source, { connected: false, error: error instanceof Error ? error.message : String(error) }));
   }
-  setInterval(() => void deliverNotifications(), 15_000);
-  setInterval(() => void removeExpired(), 60 * 60 * 1000);
+  setInterval(() => void trackTask('notifications', deliverNotifications).catch((error) => console.error('notification delivery failed', error)), 15_000);
+  setInterval(() => void trackTask('retention_cleanup', removeExpired).catch((error) => console.error('retention cleanup failed', error)), 60 * 60 * 1000);
   if (config.enableListings) {
     listingTimer = startListingPolling(config.listingsPollIntervalMs);
     linkedInListingTimer = startLinkedInListingPolling(config.listingsPollIntervalMs);
@@ -70,14 +77,14 @@ export async function startWorkers() {
   if (config.enableListings) locationSignalsReady = backfillListingLocationSignals().catch((error) => console.error('listing location backfill failed', error));
   if (config.enableListings) {
     classificationReady = backfillListingClassification().catch((error) => console.error('listing classification backfill failed', error));
-    classificationTimer = setInterval(() => void loadTechnologyTaxonomy().then(() => backfillListingClassification()).catch((error) => console.error('listing classification refresh failed', error)), 60 * 60 * 1000);
+    classificationTimer = setInterval(() => void trackTask('listing_classification', async () => { await loadTechnologyTaxonomy(); await backfillListingClassification(); }).catch((error) => console.error('listing classification refresh failed', error)), 60 * 60 * 1000);
   }
   if (config.enableListings) {
-    const runAnalytics = async () => { await classificationReady; await locationSignalsReady; await runDailyMarketSnapshot(); await detectMarketSignals(); };
+    const runAnalytics = async () => trackTask('market_analytics', async () => { await classificationReady; await locationSignalsReady; await runDailyMarketSnapshot(); await detectMarketSignals(); });
     void runAnalytics().catch((error) => console.error('market analytics failed', error));
     analyticsTimer = setInterval(() => void runAnalytics().catch((error) => console.error('market analytics failed', error)), 60 * 60 * 1000);
   }
-  void deliverNotifications();
+  void trackTask('notifications', deliverNotifications).catch((error) => console.error('notification delivery failed', error));
 }
 
-export function stopWorkers() { for (const source of sources) source.stop(); if (listingTimer) clearInterval(listingTimer); if (linkedInListingTimer) clearInterval(linkedInListingTimer); if (companyEnrichmentTimer) clearInterval(companyEnrichmentTimer); if (companySocialTimer) clearInterval(companySocialTimer); if (companySocialRsshubTimer) clearInterval(companySocialRsshubTimer); if (discoveryTimer) clearInterval(discoveryTimer); if (analyticsTimer) clearInterval(analyticsTimer); if (classificationTimer) clearInterval(classificationTimer); }
+export function stopWorkers() { for (const source of sources) source.stop(); if (listingTimer) clearInterval(listingTimer); if (linkedInListingTimer) clearInterval(linkedInListingTimer); if (companyEnrichmentTimer) clearInterval(companyEnrichmentTimer); if (companySocialTimer) clearInterval(companySocialTimer); if (companySocialRsshubTimer) clearInterval(companySocialRsshubTimer); if (discoveryTimer) clearInterval(discoveryTimer); if (analyticsTimer) clearInterval(analyticsTimer); if (classificationTimer) clearInterval(classificationTimer); metricsServer?.close(); metricsServer = undefined; }

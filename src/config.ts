@@ -30,6 +30,7 @@ function mastodonEndpoints(): MastodonEndpoint[] {
 export const config = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: num(process.env.PORT, 3000),
+  workerMetricsPort: Math.max(1, Math.floor(num(process.env.WORKER_METRICS_PORT, 9464))),
   databaseUrl: process.env.DATABASE_URL ?? 'postgres://hiring:hiring@localhost:5432/hiring',
   databasePoolMax: Math.max(1, Math.floor(num(process.env.DB_POOL_MAX, 10))),
   runMigrations: bool(process.env.RUN_MIGRATIONS, true),

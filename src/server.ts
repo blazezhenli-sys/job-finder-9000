@@ -17,6 +17,7 @@ import { getCompanySocialSignals } from './company-signals.js';
 import { normalizeRedlistenWebhook, verifyRedlistenSignature } from './redlisten-webhook.js';
 import { installRealtimeWebSocket } from './realtime.js';
 import { hasPrivateApiKey } from './auth.js';
+import { registerHttpMetrics } from './metrics.js';
 
 const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
 const listingCountCache = new Map<string, { count: number; expiresAt: number }>();
@@ -57,6 +58,7 @@ async function auth(request: FastifyRequest, reply: FastifyReply) {
 }
 
 app.addHook('onRequest', auth);
+registerHttpMetrics(app);
 app.register(fastifyStatic, { root: publicDir, prefix: '/' });
 
 app.get('/api/health', async (_request, reply) => {

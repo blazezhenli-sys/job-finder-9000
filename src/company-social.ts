@@ -1,5 +1,6 @@
 import { instanceBase, stripHtml } from './sources/mastodon.js';
 import { config } from './config.js';
+import { trackTask } from './metrics.js';
 import { getPreferences, getRules, pool } from './db.js';
 import { scoreCompanySocialPost } from './company-social-analysis.js';
 import { events } from './pipeline-service.js';
@@ -481,11 +482,13 @@ export async function pollCompanySocialRsshub() {
 }
 
 export function startCompanySocialPolling(intervalMs: number) {
-  void pollCompanySocial().catch((error) => console.error('company social polling failed', error));
-  return setInterval(() => void pollCompanySocial().catch((error) => console.error('company social polling failed', error)), 60_000);
+  const run = () => void trackTask('company_social_poll', pollCompanySocial).catch((error) => console.error('company social polling failed', error));
+  run();
+  return setInterval(run, 60_000);
 }
 
 export function startCompanySocialRsshubPolling(intervalMs: number) {
-  void pollCompanySocialRsshub().catch((error) => console.error('RSSHub company social polling failed', error));
-  return setInterval(() => void pollCompanySocialRsshub().catch((error) => console.error('RSSHub company social polling failed', error)), 60_000);
+  const run = () => void trackTask('company_social_rsshub_poll', pollCompanySocialRsshub).catch((error) => console.error('RSSHub company social polling failed', error));
+  run();
+  return setInterval(run, 60_000);
 }

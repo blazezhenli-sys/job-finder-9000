@@ -22,6 +22,7 @@ services:
     command: ["node", "dist/server-entry.js"]
     environment:
       RUN_MIGRATIONS: "false"
+      METRICS_SERVICE_NAME: "api"
     ports:
       - "${APP_PORT:-3000}:3000"
     depends_on:
@@ -44,6 +45,10 @@ services:
       DB_POOL_MAX: "${WORKER_DB_POOL_MAX:-6}"
       RUN_MIGRATIONS: "false"
       SEARXNG_BASE_URL: "http://searxng:8080"
+      METRICS_SERVICE_NAME: "worker"
+      WORKER_METRICS_PORT: "${WORKER_METRICS_PORT:-9464}"
+    ports:
+      - "${WORKER_METRICS_HOST_PORT:-9464}:${WORKER_METRICS_PORT:-9464}"
     depends_on:
       db:
         condition: service_healthy

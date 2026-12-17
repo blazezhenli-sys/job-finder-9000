@@ -4,6 +4,7 @@ import type { AtsProvider } from '../types.js';
 import { fetchAtsBoard } from './ats.js';
 import { resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveHtmlBoardIdentity, resolveManatalBoardIdentity, resolveWorkableBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
 import { ensureEmployerForBoard } from './employer-resolution.js';
+import { trackTask } from '../metrics.js';
 
 export type DiscoveryProvider = Extract<AtsProvider, 'greenhouse' | 'ashby' | 'lever' | 'workday' | 'workable' | 'jazzhr' | 'successfactors' | 'bamboohr' | 'zoho_recruit' | 'manatal'>;
 type UploadCandidate = { provider: DiscoveryProvider; identifier: string; boardUrl: string; employerName: string; sourceUrl: string };
@@ -296,8 +297,9 @@ export async function startListingDiscovery() {
     SET status='queued', cursor=(COALESCE(cursor,'{}'::jsonb) - 'currentProvider' - 'retryAt') || '{"phase":"validating"}'::jsonb, updated_at=now()
     WHERE status='running' RETURNING id`);
   if (recovered.rowCount) console.warn(`[worker] ATS discovery: requeued ${recovered.rowCount} interrupted job(s) for validation only`);
-  void runDiscoveryCycle();
-  return setInterval(() => void runDiscoveryCycle(), 15_000);
+  const run = () => void trackTask('listing_discovery', runDiscoveryCycle).catch((error) => console.error('listing discovery cycle failed', error));
+  run();
+  return setInterval(run, 15_000);
 }
 
 export async function getDiscoveryJobs(limit = 20) { return (await pool.query('SELECT * FROM listing_discovery_jobs ORDER BY created_at DESC LIMIT $1', [Math.min(100, Math.max(1, limit))])).rows; }

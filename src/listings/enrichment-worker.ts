@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { trackTask } from '../metrics.js';
 import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
 import { fetchCompanyEnrichment } from './enrichment.js';
@@ -146,6 +147,7 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 }
 
 export function startCompanyEnrichment(intervalMs: number) {
-  void enrichCompanies().catch((error) => console.error('company enrichment failed', error));
-  return setInterval(() => void enrichCompanies().catch((error) => console.error('company enrichment failed', error)), 60_000);
+  const run = () => void trackTask('company_enrichment', enrichCompanies).catch((error) => console.error('company enrichment failed', error));
+  run();
+  return setInterval(run, 60_000);
 }

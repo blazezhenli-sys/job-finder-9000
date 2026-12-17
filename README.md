@@ -10,6 +10,8 @@ Self-hosted, deterministic hiring-signal monitoring with company social activity
 
 Coolify can deploy this repository as a Docker Compose project. Set `APP_PORT` to the host port you want to publish; the application remains on internal container port 3000. Keep the Postgres volume persistent. Set the same environment variables in Coolify; SMTP values stay server-side and are never returned by the API.
 
+Prometheus metrics are available at `GET /metrics` on the API and `GET /metrics` on the worker's metrics listener. Both endpoints are unauthenticated and publicly reachable by default: the API uses the published app port, while Compose publishes the worker listener on host port `9464`. Set `WORKER_METRICS_PORT` to change the worker's container port and `WORKER_METRICS_HOST_PORT` to change its host port. Configure external Prometheus to scrape `<app-host>:<APP_PORT>/metrics` and `<app-host>:<WORKER_METRICS_HOST_PORT>/metrics`. Metrics include HTTP route templates, Node.js runtime, PostgreSQL pool state, background task cycles, and persisted queue counts; labels exclude raw paths, query strings, employer names, and board identifiers.
+
 The Compose stack also includes RSSHub with bundled Chromium at `http://your-server:1200` by default; change `RSSHUB_PORT` if that host port is already in use. RSSHub uses the persistent `rsshub-redis-data` volume for its Redis cache.
 
 For local development, run PostgreSQL, set `DATABASE_URL`, then use `npm install && npm run dev`. Set `DEV_MODE=true` to enable the “Load sample posts” action in the dashboard. The app runs migrations automatically at startup.
