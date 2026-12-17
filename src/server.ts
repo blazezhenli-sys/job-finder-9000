@@ -315,7 +315,7 @@ app.get('/api/listings', async (request) => {
   if (query.location) { values.push(`%${query.location}%`); conditions.push(`(l.location ILIKE $${values.length} OR l.secondary_locations::text ILIKE $${values.length} OR l.geographic_restrictions::text ILIKE $${values.length})`); }
   if (query.salaryCurrency) { values.push(query.salaryCurrency.toUpperCase()); conditions.push(`l.compensation_currency = $${values.length}`); }
   if (query.minSalary && Number.isFinite(Number(query.minSalary)) && Number(query.minSalary) > 0) { values.push(Number(query.minSalary)); conditions.push(`COALESCE(l.compensation_max, l.compensation_min) >= $${values.length}`); }
-  if (query.maxAgeDays && Number.isFinite(Number(query.maxAgeDays)) && Number(query.maxAgeDays) > 0) { values.push(Number(query.maxAgeDays)); conditions.push(`l.published_at IS NOT NULL AND l.published_at >= now() - ($${values.length}::text || ' days')::interval`); }
+  if (query.maxAgeDays && Number.isFinite(Number(query.maxAgeDays)) && Number(query.maxAgeDays) > 0) { values.push(Number(query.maxAgeDays)); conditions.push(`GREATEST(COALESCE(l.published_at, '-infinity'::timestamptz), l.first_observed_at) >= now() - ($${values.length}::text || ' days')::interval`); }
   if (query.workMode && ['remote', 'hybrid', 'onsite', 'unknown'].includes(query.workMode)) { values.push(query.workMode); conditions.push(`l.remote_mode = $${values.length}`); }
   if (query.active !== 'false') conditions.push('l.is_active = true');
   const sort = query.sort === 'updated' ? 'l.source_updated_at DESC NULLS LAST' : 'l.first_observed_at DESC';

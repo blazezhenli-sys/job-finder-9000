@@ -72,7 +72,7 @@ export function marketWhere(query: MarketQuery, values: unknown[], alias = 'l'):
   const maxSalary = finiteNumber(query.maxSalary);
   if (maxSalary !== undefined && maxSalary > 0) { values.push(maxSalary); conditions.push(`COALESCE(${alias}.compensation_min, ${alias}.compensation_max) <= $${values.length}`); }
   const maxAgeDays = finiteNumber(query.maxAgeDays);
-  if (maxAgeDays !== undefined && maxAgeDays > 0) { values.push(maxAgeDays); conditions.push(`${alias}.published_at IS NOT NULL AND ${alias}.published_at >= now() - ($${values.length}::text || ' days')::interval`); }
+  if (maxAgeDays !== undefined && maxAgeDays > 0) { values.push(maxAgeDays); conditions.push(`GREATEST(COALESCE(${alias}.published_at, '-infinity'::timestamptz), ${alias}.first_observed_at) >= now() - ($${values.length}::text || ' days')::interval`); }
   if (query.publishedAfter && !Number.isNaN(Date.parse(query.publishedAfter))) { values.push(query.publishedAfter); conditions.push(`${alias}.published_at >= $${values.length}::timestamptz`); }
   if (query.publishedBefore && !Number.isNaN(Date.parse(query.publishedBefore))) { values.push(query.publishedBefore); conditions.push(`${alias}.published_at < ($${values.length}::date + interval '1 day')`); }
   if (query.firstObservedAfter && !Number.isNaN(Date.parse(query.firstObservedAfter))) { values.push(query.firstObservedAfter); conditions.push(`${alias}.first_observed_at >= $${values.length}::timestamptz`); }
