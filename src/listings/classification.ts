@@ -114,7 +114,11 @@ function compileTechnologyTaxonomy(taxonomy: Array<{ label: string; aliases: str
 compiledTechnologyTaxonomy = compileTechnologyTaxonomy(technologyTaxonomy);
 
 export function classifyEngineeringSpecialties(listing: ListingText): string[] {
-  const text = body(listing);
+  // Engineering skills and technologies often appear in company boilerplate
+  // even when the role itself is in sales, operations, or another function.
+  // Use the role title and organizational labels to identify specialties;
+  // descriptions remain useful for general job category signals below.
+  const text = [listing.title, listing.department, listing.team].filter(Boolean).join(' ');
   return specialtyPatterns.filter(([, pattern]) => pattern.test(text)).map(([specialty]) => specialty);
 }
 
