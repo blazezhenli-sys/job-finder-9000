@@ -294,7 +294,7 @@ function boardIdentifier(value: unknown, providerName: AtsProvider): string {
 }
 
 app.get('/api/listings', async (request) => {
-  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string | string[]; department?: string; category?: string | string[]; specialty?: string; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string; fields?: string; includeTotal?: string };
+  const query = request.query as { provider?: string; status?: string; employer?: string; employerId?: string; companySize?: string | string[]; department?: string; category?: string | string[]; specialty?: string | string[]; technology?: string; region?: string; country?: string; employmentType?: string; seniority?: string; location?: string; salaryCurrency?: string; minSalary?: string; maxAgeDays?: string; workMode?: string; sort?: string; active?: string; limit?: string; offset?: string; fields?: string; includeTotal?: string };
   const values: unknown[] = []; const conditions: string[] = [];
   if (provider(query.provider)) { values.push(query.provider); conditions.push(`l.provider = $${values.length}`); }
   if (query.status && listingStatuses.includes(query.status as JobListingStatus)) { values.push(query.status); conditions.push(`l.status = $${values.length}`); }
@@ -305,7 +305,8 @@ app.get('/api/listings', async (request) => {
   if (query.department) { values.push(`%${query.department}%`); conditions.push(`l.department ILIKE $${values.length}`); }
   const categories = requestedCategories(query.category);
   if (categories.length) { values.push(categories); conditions.push(`COALESCE(NULLIF(l.job_category,''),'unknown') = ANY($${values.length}::text[])`); }
-  if (query.specialty) { values.push(query.specialty); conditions.push(`l.engineering_specialties ? $${values.length}`); }
+  const specialties = requestedValues(query.specialty);
+  if (specialties.length) { values.push(specialties); conditions.push(`l.engineering_specialties ?| $${values.length}::text[]`); }
   if (query.technology) { values.push(query.technology); conditions.push(`l.technologies ? $${values.length}`); }
   if (query.region) { if (query.region.toLowerCase() === 'unknown') conditions.push(`jsonb_array_length(COALESCE(l.location_signals->'regions','[]'::jsonb)) = 0`); else { values.push(query.region); conditions.push(`l.location_signals->'regions' ? $${values.length}`); } }
   if (query.country) { if (query.country.toLowerCase() === 'unknown') conditions.push(`jsonb_array_length(COALESCE(l.location_signals->'countries','[]'::jsonb)) = 0`); else { values.push(query.country); conditions.push(`(l.location_signals->'countries' ? $${values.length} OR l.location_signals->'locations' ? $${values.length})`); } }
