@@ -26,6 +26,10 @@ const socialSearchSites: Array<[SocialPlatform, string]> = [
   ['mastodon', 'mastodon.social OR hachyderm.io OR infosec.exchange OR fosstodon.org OR mstdn.social OR mastodon.online'],
   ['youtube', 'youtube.com'], ['instagram', 'instagram.com'], ['facebook', 'facebook.com'], ['tiktok', 'tiktok.com'], ['threads', 'threads.net']
 ];
+// These engines accept the standard `site:` query operator used above. Try
+// each explicitly because SearXNG's `engines` parameter bypasses its normal
+// multi-engine aggregation and Yahoo may fail verification from server IPs.
+const socialSearchEngines = ['duckduckgo', 'brave', 'bing', 'google', 'yahoo'] as const;
 const instagramNonProfileRoutes = new Set(['accounts', 'about', 'ar', 'challenge', 'direct', 'developer', 'emails', 'explore', 'legal', 'oauth', 'p', 'privacy', 'reel', 'reels', 'session', 'stories', 'tv', 'web']);
 const xNonProfileRoutes = new Set(['compose', 'explore', 'hashtag', 'home', 'i', 'intent', 'login', 'messages', 'notifications', 'search', 'settings', 'share']);
 const facebookProfileSuffixes = new Set(['about', 'events', 'followers', 'following', 'mentions', 'photos', 'posts', 'reels', 'reviews', 'videos']);
@@ -205,20 +209,27 @@ async function searchCompanySocials(companyName: string, companyDomain: string):
   const failures: string[] = [];
   for (const [platform] of socialSearchSites) {
     const query = companySocialSearchQuery(platform, companyName, companyDomain);
-    const searchUrl = new URL('/search', `${config.searxngBaseUrl}/`);
-    searchUrl.searchParams.set('q', query);
-    searchUrl.searchParams.set('format', 'json');
-    searchUrl.searchParams.set('engines', 'yahoo');
-    const sourceUrl = searchUrl.href;
-    try {
-      const response = await fetch(sourceUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
-      if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
-      const payload = await response.json() as { results?: Array<{ url?: unknown; title?: unknown }> };
-      if (!Array.isArray(payload.results)) throw new Error('SearXNG response did not contain a results array');
-      for (const link of mapSearxngSocialResults(payload.results, platform, sourceUrl, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
-    } catch (error) {
-      failures.push(`${platform}: ${error instanceof Error ? error.message : String(error)}`);
+    const platformFailures: string[] = [];
+    for (const engine of socialSearchEngines) {
+      const searchUrl = new URL('/search', `${config.searxngBaseUrl}/`);
+      searchUrl.searchParams.set('q', query);
+      searchUrl.searchParams.set('format', 'json');
+      searchUrl.searchParams.set('engines', engine);
+      const sourceUrl = searchUrl.href;
+      try {
+        const response = await fetch(sourceUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15_000) });
+        if (!response.ok) throw new Error(`SearXNG returned HTTP ${response.status}`);
+        const payload = await response.json() as { results?: Array<{ url?: unknown; title?: unknown }> };
+        if (!Array.isArray(payload.results)) throw new Error('SearXNG response did not contain a results array');
+        const matches = mapSearxngSocialResults(payload.results, platform, sourceUrl, companyName, companyDomain);
+        for (const link of matches) links.set(`${link.platform}:${link.profileUrl}`, link);
+        // Advance only on a genuine miss; successful results end the cycle.
+        if (matches.length) break;
+      } catch (error) {
+        platformFailures.push(`${engine}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
+    if (platformFailures.length === socialSearchEngines.length) failures.push(`${platform}: all engines failed (${platformFailures.join('; ')})`);
   }
   return { links: [...links.values()], error: failures.length ? failures.join('; ') : undefined };
 }
