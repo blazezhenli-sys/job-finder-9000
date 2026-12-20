@@ -299,6 +299,17 @@ function companyNameFromDomain(domain: string): string {
   return label.replace(/[-_]+/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()).trim();
 }
 
+function isWorkdayIdentifierName(value: string): boolean {
+  const name = text(value);
+  return !name || name.includes('|') || /(?:\.wd\d+\.)|(?:\.myworkdayjobs\.com)|^https?:\/\//i.test(name);
+}
+
+export function workdayEmployerFallbackName(identifier: string, fallbackName = ''): string {
+  if (!isWorkdayIdentifierName(fallbackName)) return fallbackName.trim();
+  const tenant = identifier.split('|')[1] || '';
+  return tenant.replace(/[._-]+/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase()).trim();
+}
+
 function genericPageName(value: string): boolean {
   const normalized = normalizeCompanyName(value);
   return !normalized || /^(explore|open|join|careers|jobs|jobopenings|careersat|joinourteam|workwithus|pagenotfound|pagetitle|justamoment)/.test(normalized);
@@ -447,18 +458,20 @@ export async function resolveAtsBoardIdentity(provider: Extract<AtsProvider, 'gr
 export async function resolveWorkdayBoardIdentity(identifier: string, listings: NormalizedJobListing[] = [], fallbackName = ''): Promise<CompanyIdentity> {
   const [host, , site] = identifier.split('|');
   const fromListings = identityFromListings(listings);
-  if (!host || !site) return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+  const safeFallback = workdayEmployerFallbackName(identifier, fallbackName);
+  if (!host || !site) return { ...fromListings, name: fromListings.name || safeFallback, confidence: fromListings.confidence === 'unknown' && safeFallback ? 'low' : fromListings.confidence };
   try {
     const response = await fetch(`https://${host}/en-US/${encodeURIComponent(site)}`, {
       headers: { Accept: 'text/html', 'User-Agent': 'hiring-signal-discovery-identity/0.1' },
       signal: AbortSignal.timeout(15_000)
     });
-    if (!response.ok) return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+    if (!response.ok) return { ...fromListings, name: fromListings.name || safeFallback, confidence: fromListings.confidence === 'unknown' && safeFallback ? 'low' : fromListings.confidence };
     const html = await response.text();
     const description = metaValue(html, 'og:description');
     const pageIdentity = identityFromAtsHtml(html, 'workday');
     const pageName = description.match(/^([^.!?]{1,80}?)\s+is\s+(?:the|a|an)\b/i)?.[1]?.trim() || '';
-    const name = pageName || pageIdentity.name || fromListings.name || fallbackName;
+    const rawName = pageName || pageIdentity.name || fromListings.name || safeFallback;
+    const name = isWorkdayIdentifierName(rawName) ? safeFallback : rawName;
     const normalizedName = normalizeCompanyName(name);
     const domains = [...description.matchAll(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi)].map((match) => normalizeCompanyDomain(match[0]));
     const domain = domains.find((candidate) => candidate && normalizeCompanyName(candidate.split('.')[0]) === normalizeCompanyName(pageName || name)) || pageIdentity.domain || fromListings.domain || '';
@@ -470,7 +483,7 @@ export async function resolveWorkdayBoardIdentity(identifier: string, listings: 
       evidence: { ...pageIdentity.evidence, workdayTenant: identifier.split('|')[1] || '', workdaySite: site, ...(domain ? { descriptionDomain: domain } : {}) }
     };
   } catch {
-    return { ...fromListings, name: fromListings.name || fallbackName, confidence: fromListings.confidence === 'unknown' && fallbackName ? 'low' : fromListings.confidence };
+    return { ...fromListings, name: fromListings.name || safeFallback, confidence: fromListings.confidence === 'unknown' && safeFallback ? 'low' : fromListings.confidence };
   }
 }
 
