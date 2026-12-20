@@ -44,7 +44,6 @@ services:
     environment:
       DB_POOL_MAX: "${WORKER_DB_POOL_MAX:-6}"
       RUN_MIGRATIONS: "false"
-      SEARXNG_BASE_URL: "http://searxng:8080"
       METRICS_SERVICE_NAME: "worker"
       WORKER_METRICS_PORT: "${WORKER_METRICS_PORT:-9464}"
     ports:
@@ -54,25 +53,6 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-      searxng:
-        condition: service_started
-  searxng:
-    build:
-      context: ./searxng
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "--proxy=off", "http://127.0.0.1:8080/healthz"]
-      interval: 30s
-      timeout: 10s
-      start_period: 60s
-      retries: 3
-    environment:
-      SEARXNG_SECRET: "${SEARXNG_SECRET:-local-development-secret-change-me}"
-      SEARXNG_PORT: "8080"
-      SEARXNG_BIND_ADDRESS: "0.0.0.0"
-      SEARXNG_LIMITER: "false"
-    expose:
-      - "8080"
   rsshub:
     image: diygod/rsshub:chromium-bundled
     restart: unless-stopped

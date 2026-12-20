@@ -16,6 +16,8 @@ An importable Grafana dashboard is provided at `grafana/hiring-signal-discovery.
 
 The Compose stack also includes RSSHub with bundled Chromium at `http://your-server:1200` by default; change `RSSHUB_PORT` if that host port is already in use. RSSHub uses the persistent `rsshub-redis-data` volume for its Redis cache.
 
+Company social discovery uses Jina Search (`https://s.jina.ai`) and requires `JINA_API_KEY` in `.env`. Searches use site-restricted queries and validate returned profile URLs against company names before storing them.
+
 For local development, run PostgreSQL, set `DATABASE_URL`, then use `npm install && npm run dev`. Set `DEV_MODE=true` to enable the “Load sample posts” action in the dashboard. The app runs migrations automatically at startup.
 
 ## Architecture and limitations

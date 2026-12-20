@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { companySizeFromLinkedInHtml, companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapSearxngSocialResults } from './enrichment.js';
+import { companySizeFromLinkedInHtml, companySocialSearchQuery, extractCareerUrl, extractRelevantPageUrls, extractSocialLinks, fetchCompanyEnrichment, mapSocialSearchResults } from './enrichment.js';
 
 describe('company social enrichment', () => {
   it('reads LinkedIn employee ranges shown range-first and in structured company data', () => {
@@ -41,19 +41,19 @@ describe('company social enrichment', () => {
   it('builds company identity queries and accepts only matching platform profiles from SearXNG results', () => {
     expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" acme.com');
     const sourceUrl = 'http://localhost:8080/search?q=acme&format=json';
-    expect(mapSearxngSocialResults([
+    expect(mapSocialSearchResults([
       { title: 'Acme | LinkedIn', url: 'https://www.linkedin.com/company/acme/about?trk=search' },
       { title: 'Person | LinkedIn', url: 'https://www.linkedin.com/in/person' },
       { title: 'Acme', url: 'https://example.com/company/acme' }
     ], 'linkedin', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/acme', sourceUrl }
     ]);
-    expect(mapSearxngSocialResults([], 'x', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([]);
+    expect(mapSocialSearchResults([], 'x', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([]);
   });
 
   it('rejects unrelated company profiles returned for short company names', () => {
     const sourceUrl = 'http://localhost:8080/search?q=8am&format=json';
-    expect(mapSearxngSocialResults([
+    expect(mapSocialSearchResults([
       { title: '8am | LinkedIn', url: 'https://www.linkedin.com/company/weare8am/' },
       { title: 'SuperScout | LinkedIn', url: 'https://www.linkedin.com/company/superscout/' },
       { title: 'Navigate Legal Search | LinkedIn', url: 'https://www.linkedin.com/company/navigate-legal-search/' }
@@ -64,7 +64,7 @@ describe('company social enrichment', () => {
 
   it('keeps the exact Finyard profile and rejects a similarly named firm', () => {
     const sourceUrl = 'http://localhost:8080/search?q=finyard';
-    expect(mapSearxngSocialResults([
+    expect(mapSocialSearchResults([
       { title: 'Finyard - LinkedIn', url: 'https://www.linkedin.com/company/finyard' },
       { title: 'Finyard Finansal Danışmanlık - LinkedIn', url: 'https://www.linkedin.com/company/finyardcomtr' }
     ], 'linkedin', sourceUrl, 'Finyard', 'finyard.com')).toEqual([
