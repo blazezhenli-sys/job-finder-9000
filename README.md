@@ -12,6 +12,8 @@ Coolify can deploy this repository as a Docker Compose project. Set `APP_PORT` t
 
 Prometheus metrics are available at `GET /metrics` on the API and `GET /metrics` on the worker's metrics listener. Both endpoints are unauthenticated and publicly reachable by default: the API uses the published app port, while Compose publishes the worker listener on host port `9464`. Set `WORKER_METRICS_PORT` to change the worker's container port and `WORKER_METRICS_HOST_PORT` to change its host port. Configure external Prometheus to scrape `<app-host>:<APP_PORT>/metrics` and `<app-host>:<WORKER_METRICS_HOST_PORT>/metrics`. Metrics include HTTP route templates, Node.js runtime, PostgreSQL pool state, background task cycles, and persisted queue counts; labels exclude raw paths, query strings, employer names, and board identifiers.
 
+An importable Grafana dashboard is provided at `grafana/hiring-signal-discovery.json`. In Grafana, use **Dashboards → New → Import**, upload the JSON file, and select the Prometheus data source used for these scrape targets. The dashboard includes API traffic and latency, worker outcomes and durations, queue depth, PostgreSQL pool connections, and Node.js runtime panels. It does not require a bundled Grafana service.
+
 The Compose stack also includes RSSHub with bundled Chromium at `http://your-server:1200` by default; change `RSSHUB_PORT` if that host port is already in use. RSSHub uses the persistent `rsshub-redis-data` volume for its Redis cache.
 
 For local development, run PostgreSQL, set `DATABASE_URL`, then use `npm install && npm run dev`. Set `DEV_MODE=true` to enable the “Load sample posts” action in the dashboard. The app runs migrations automatically at startup.
