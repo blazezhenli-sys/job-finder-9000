@@ -21,7 +21,7 @@ describe('company social enrichment', () => {
     const searchUrls: string[] = [];
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes('/search?') && url.includes('format=json')) { searchUrls.push(url); return Response.json({ results: [] }); }
+      if (url.startsWith('https://api.search.tinyfish.ai/')) { searchUrls.push(url); return Response.json({ results: [] }); }
       if (url.endsWith('/about')) return new Response('unavailable', { status: 503, headers: { 'content-type': 'text/html' } });
       if (url.endsWith('/contact')) return new Response('<p>contact@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
       return new Response('<a href="/contact">Contact</a><a href="/about">About</a><p>hello@example.com</p>', { status: 200, headers: { 'content-type': 'text/html' } });
@@ -31,43 +31,44 @@ describe('company social enrichment', () => {
       expect(enrichment.emails.map((email) => email.email)).toEqual(['contact@example.com', 'hello@example.com']);
       expect(enrichment.pagesFetched).toBe(2);
       expect(enrichment.scannedEmailPageUrls).toEqual(['https://example.com/', 'https://example.com/contact']);
-      expect(searchUrls).toHaveLength(10);
-      expect(searchUrls.every((url) => new URL(url).searchParams.get('engines') === 'yahoo')).toBe(true);
+      expect(searchUrls).toHaveLength(1);
+      expect(new URL(searchUrls[0]).searchParams.get('query')).toContain('site:linkedin.com/company');
+      expect(new URL(searchUrls[0]).searchParams.get('query')).toContain('site:x.com');
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it('builds company identity queries and accepts only matching platform profiles from SearXNG results', () => {
-    expect(companySocialSearchQuery('linkedin', 'Acme Inc', 'acme.com')).toBe('site:linkedin.com/company "Acme Inc" acme.com');
-    const sourceUrl = 'http://localhost:8080/search?q=acme&format=json';
+  it('builds batched site queries and accepts matching company profiles from TinyFish results', () => {
+    expect(companySocialSearchQuery('Acme Inc', 'acme.com')).toContain('site:linkedin.com/company OR site:x.com');
+    const sourceUrl = 'https://api.search.tinyfish.ai/?query=acme';
     expect(mapSocialSearchResults([
       { title: 'Acme | LinkedIn', url: 'https://www.linkedin.com/company/acme/about?trk=search' },
       { title: 'Person | LinkedIn', url: 'https://www.linkedin.com/in/person' },
       { title: 'Acme', url: 'https://example.com/company/acme' }
-    ], 'linkedin', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([
+    ], sourceUrl, 'Acme Inc', 'acme.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/acme', sourceUrl }
     ]);
-    expect(mapSocialSearchResults([], 'x', sourceUrl, 'Acme Inc', 'acme.com')).toEqual([]);
+    expect(mapSocialSearchResults([], sourceUrl, 'Acme Inc', 'acme.com')).toEqual([]);
   });
 
   it('rejects unrelated company profiles returned for short company names', () => {
-    const sourceUrl = 'http://localhost:8080/search?q=8am&format=json';
+    const sourceUrl = 'https://api.search.tinyfish.ai/?query=8am';
     expect(mapSocialSearchResults([
       { title: '8am | LinkedIn', url: 'https://www.linkedin.com/company/weare8am/' },
       { title: 'SuperScout | LinkedIn', url: 'https://www.linkedin.com/company/superscout/' },
       { title: 'Navigate Legal Search | LinkedIn', url: 'https://www.linkedin.com/company/navigate-legal-search/' }
-    ], 'linkedin', sourceUrl, '8am', '8am.com')).toEqual([
+    ], sourceUrl, '8am', '8am.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/weare8am', sourceUrl }
     ]);
   });
 
   it('keeps the exact Finyard profile and rejects a similarly named firm', () => {
-    const sourceUrl = 'http://localhost:8080/search?q=finyard';
+    const sourceUrl = 'https://api.search.tinyfish.ai/?query=finyard';
     expect(mapSocialSearchResults([
       { title: 'Finyard - LinkedIn', url: 'https://www.linkedin.com/company/finyard' },
       { title: 'Finyard Finansal Danışmanlık - LinkedIn', url: 'https://www.linkedin.com/company/finyardcomtr' }
-    ], 'linkedin', sourceUrl, 'Finyard', 'finyard.com')).toEqual([
+    ], sourceUrl, 'Finyard', 'finyard.com')).toEqual([
       { platform: 'linkedin', profileUrl: 'https://linkedin.com/company/finyard', sourceUrl }
     ]);
   });

@@ -26,6 +26,32 @@ const socialSearchSites: Array<[SocialPlatform, string]> = [
   ['mastodon', 'mastodon.social OR hachyderm.io OR infosec.exchange OR fosstodon.org OR mstdn.social OR mastodon.online'],
   ['youtube', 'youtube.com'], ['instagram', 'instagram.com'], ['facebook', 'facebook.com'], ['tiktok', 'tiktok.com'], ['threads', 'threads.net']
 ];
+const tinyfishRequestTimes: number[] = [];
+let tinyfishRateLimitQueue: Promise<void> = Promise.resolve();
+
+async function waitForTinyfishQuota(): Promise<void> {
+  let release!: () => void;
+  const turn = new Promise<void>((resolve) => { release = resolve; });
+  const previous = tinyfishRateLimitQueue;
+  tinyfishRateLimitQueue = previous.then(() => turn);
+  await previous;
+  try {
+    while (true) {
+      const now = Date.now();
+      while (tinyfishRequestTimes.length && now - tinyfishRequestTimes[0] >= 3_600_000) tinyfishRequestTimes.shift();
+      const minuteRequests = tinyfishRequestTimes.filter((time) => now - time < 60_000);
+      if (minuteRequests.length < 30 && tinyfishRequestTimes.length < 500) {
+        tinyfishRequestTimes.push(now);
+        return;
+      }
+      const minuteWait = minuteRequests.length >= 30 ? minuteRequests[0] + 60_050 - now : 0;
+      const hourWait = tinyfishRequestTimes.length >= 500 ? tinyfishRequestTimes[0] + 3_600_050 - now : 0;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(100, minuteWait, hourWait)));
+    }
+  } finally {
+    release();
+  }
+}
 const instagramNonProfileRoutes = new Set(['accounts', 'about', 'ar', 'challenge', 'direct', 'developer', 'emails', 'explore', 'legal', 'oauth', 'p', 'privacy', 'reel', 'reels', 'session', 'stories', 'tv', 'web']);
 const xNonProfileRoutes = new Set(['compose', 'explore', 'hashtag', 'home', 'i', 'intent', 'login', 'messages', 'notifications', 'search', 'settings', 'share']);
 const facebookProfileSuffixes = new Set(['about', 'events', 'followers', 'following', 'mentions', 'photos', 'posts', 'reels', 'reviews', 'videos']);
@@ -163,11 +189,10 @@ function normalizeSocialUrl(value: string, sourceUrl: string): string {
   } catch { return ''; }
 }
 
-export function companySocialSearchQuery(platform: SocialPlatform, companyName: string, companyDomain: string): string {
-  const site = socialSearchSites.find(([candidate]) => candidate === platform)?.[1];
-  if (!site) throw new Error(`Unsupported social platform: ${platform}`);
+export function companySocialSearchQuery(companyName: string, companyDomain: string): string {
+  const sites = socialSearchSites.map(([, site]) => `site:${site}`).join(' OR ');
   const identity = [companyName ? `"${companyName.replace(/["\\]/g, '')}"` : '', companyDomain.replace(/["\\]/g, '')].filter(Boolean).join(' ');
-  return `site:${site} ${identity}`.trim();
+  return `(${sites}) ${identity}`.trim();
 }
 
 function normalizedName(value: string): string { return value.toLowerCase().replace(/[^a-z0-9]+/g, ''); }
@@ -189,11 +214,12 @@ function isRelevantCompanyResult(title: string, companyName: string, companyDoma
   return matchedTokens.size >= 2;
 }
 
-export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: unknown }>, platform: SocialPlatform, sourceUrl: string, companyName: string, companyDomain: string): SocialLink[] {
+export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: unknown }>, sourceUrl: string, companyName: string, companyDomain: string): SocialLink[] {
   const found = new Map<string, SocialLink>();
   for (const result of results) {
     const normalized = normalizeSocialUrl(typeof result.url === 'string' ? result.url : '', sourceUrl);
-    if (!normalized || socialPlatform(normalized) !== platform || !isRelevantCompanyResult(typeof result.title === 'string' ? result.title : '', companyName, companyDomain)) continue;
+    const platform = normalized ? socialPlatform(normalized) : undefined;
+    if (!normalized || !platform || !isRelevantCompanyResult(typeof result.title === 'string' ? result.title : '', companyName, companyDomain)) continue;
     const link = { platform, profileUrl: normalized, sourceUrl };
     found.set(normalized, link);
   }
@@ -203,20 +229,18 @@ export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: u
 async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string }> {
   const links = new Map<string, SocialLink>();
   const failures: string[] = [];
-  if (!config.jinaApiKey) return { links: [], error: 'JINA_API_KEY is not configured' };
-  for (const [platform] of socialSearchSites) {
-    const query = companySocialSearchQuery(platform, companyName, companyDomain);
-    const searchUrl = new URL('https://s.jina.ai/');
-    searchUrl.searchParams.set('q', query);
-    try {
-      const response = await fetch(searchUrl, { headers: { Authorization: `Bearer ${config.jinaApiKey}`, Accept: 'application/json', 'X-Respond-With': 'no-content' }, signal: AbortSignal.timeout(30_000) });
-      if (!response.ok) throw new Error(`Jina Search returned HTTP ${response.status}`);
-      const payload = await response.json() as { data?: Array<{ url?: unknown; title?: unknown }> };
-      if (!Array.isArray(payload.data)) throw new Error('Jina Search response did not contain a data array');
-      for (const link of mapSocialSearchResults(payload.data, platform, searchUrl.href, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
-    } catch (error) {
-      failures.push(`${platform} (Jina): ${error instanceof Error ? error.message : String(error)}`);
-    }
+  if (!config.tinyfishApiKey) return { links: [], error: 'TINYFISH_API_KEY is not configured' };
+  const searchUrl = new URL('https://api.search.tinyfish.ai/');
+  searchUrl.searchParams.set('query', companySocialSearchQuery(companyName, companyDomain));
+  try {
+    await waitForTinyfishQuota();
+    const response = await fetch(searchUrl, { headers: { 'X-API-Key': config.tinyfishApiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`TinyFish Search returned HTTP ${response.status}`);
+    const payload = await response.json() as { results?: Array<{ url?: unknown; title?: unknown }> };
+    if (!Array.isArray(payload.results)) throw new Error('TinyFish Search response did not contain a results array');
+    for (const link of mapSocialSearchResults(payload.results, searchUrl.href, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
+  } catch (error) {
+    failures.push(`TinyFish: ${error instanceof Error ? error.message : String(error)}`);
   }
   return { links: [...links.values()], error: failures.length ? failures.join('; ') : undefined };
 }

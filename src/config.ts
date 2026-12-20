@@ -61,7 +61,7 @@ export const config = {
   listingsPollConcurrency: Math.min(32, Math.max(1, Math.floor(num(process.env.LISTINGS_POLL_CONCURRENCY, 10)))),
   enableEmailExtraction: bool(process.env.ENABLE_EMAIL_EXTRACTION, false),
   enableCompanyEnrichment: bool(process.env.ENABLE_COMPANY_ENRICHMENT, true),
-  jinaApiKey: process.env.JINA_API_KEY ?? '',
+  tinyfishApiKey: process.env.TINYFISH_API_KEY ?? '',
   companyEnrichmentIntervalMs: Math.max(minimumPollIntervalMs, num(process.env.COMPANY_ENRICHMENT_INTERVAL_MS, minimumPollIntervalMs)),
   companyEnrichmentConcurrency: Math.min(32, Math.max(1, Math.floor(num(process.env.COMPANY_ENRICHMENT_CONCURRENCY, 1)))),
   enableCompanySocialActivity: bool(process.env.ENABLE_COMPANY_SOCIAL_ACTIVITY, true),
