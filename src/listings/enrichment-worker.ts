@@ -85,13 +85,8 @@ async function processTask(task: { employerId: string; taskId: string }) {
       FROM employers e WHERE e.id=$1`, [task.employerId]);
     const website = enrichmentWebsite(employer.rows[0] ?? {});
     const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '', employer.rows[0]?.name ?? '');
-    const links = enrichment.socialLinks;
     const emails = enrichment.emails;
     await withTransaction(async (client) => {
-      for (const link of links) await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url) VALUES ($1,$2,$3,$4)
-        ON CONFLICT (employer_id, platform, profile_url) DO UPDATE SET last_seen_at=now(), is_active=true, source_url=EXCLUDED.source_url, updated_at=now()`, [task.employerId, link.platform, link.profileUrl, link.sourceUrl]);
-      // Search results are discovery hints, not a complete inventory. A missing
-      // result must never deactivate a previously verified company profile.
       if (config.enableEmailExtraction) for (const email of emails) {
         const canonical = await client.query(`INSERT INTO company_emails (employer_id, email, category) VALUES ($1,$2,$3)
           ON CONFLICT (employer_id, email) DO UPDATE SET category=EXCLUDED.category, is_active=true, last_seen_at=now(), updated_at=now() RETURNING id`, [task.employerId, email.email, email.category]);
