@@ -1,4 +1,5 @@
 import type { AtsProvider, NormalizedJobListing } from '../types.js';
+import { tinyfishSearch } from './tinyfish.js';
 
 export type IdentityConfidence = 'high' | 'medium' | 'low' | 'unknown';
 
@@ -338,6 +339,47 @@ export function identityFromAtsHtml(html: string, provider: AtsProvider): Compan
 
 export function mergeCompanyIdentities(...values: CompanyIdentity[]): CompanyIdentity {
   return mergeIdentities(values);
+}
+
+function websiteSearchResultMatches(title: string, companyName: string, domain: string): boolean {
+  const company = normalizeCompanyName(companyName);
+  const titleName = normalizeCompanyName(title.replace(/\b(?:official\s+)?(?:company\s+)?website\b/ig, ' '));
+  const brand = normalizeCompanyName(domain.split('.')[0] ?? '');
+  if (!company || company.length < 3) return false;
+  if (titleName && (titleName === company || titleName.includes(company) || company.includes(titleName))) return true;
+  if (brand && (brand === company || brand.includes(company) || company.includes(brand))) return true;
+  const ignored = new Set(['company', 'limited', 'incorporated', 'inc', 'llc', 'ltd', 'corp', 'corporation', 'group', 'the', 'and', 'official', 'website']);
+  const tokens = companyName.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 3 && !ignored.has(token)) ?? [];
+  const titleTokens = new Set(title.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+  return tokens.length > 1 && tokens.filter((token) => titleTokens.has(token)).length >= Math.min(2, tokens.length);
+}
+
+export async function discoverCompanyWebsiteWithTinyfish(identity: CompanyIdentity, fallbackName: string, boardIdentifier: string): Promise<CompanyIdentity> {
+  if (identity.domain && normalizeCompanyDomain(identity.domain)) return identity;
+  const companyName = identity.name?.trim() || fallbackName.trim();
+  if (companyName.length < 3) return identity;
+  const query = `"${companyName.replace(/["\\]/g, '')}" official company website`;
+  try {
+    const search = await tinyfishSearch(query);
+    for (const result of search.results) {
+      const url = typeof result.url === 'string' ? result.url : '';
+      const title = typeof result.title === 'string' ? result.title : '';
+      const domain = normalizeCompanyDomain(url);
+      if (!domain || !websiteSearchResultMatches(title, companyName, domain)) continue;
+      return {
+        ...identity,
+        name: identity.name || companyName,
+        domain,
+        website: websiteForDomain(domain),
+        confidence: identity.name ? 'high' : 'medium',
+        sources: [...new Set([...identity.sources, 'tinyfish_website'])],
+        evidence: { ...identity.evidence, tinyfishWebsite: { query, resultUrl: url, resultTitle: title, boardIdentifier } }
+      };
+    }
+  } catch {
+    // TinyFish is a fallback only; failed search must preserve existing identity data.
+  }
+  return identity;
 }
 
 const candidateDomainSuffixes = ['com', 'ai', 'co', 'io', 'org'];

@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { config } from '../config.js';
 import { extractEmails, type EmailObservation } from './emails.js';
+import { tinyfishSearch } from './tinyfish.js';
 
 export type SocialPlatform = 'linkedin' | 'x' | 'github' | 'bluesky' | 'mastodon' | 'youtube' | 'instagram' | 'facebook' | 'tiktok' | 'threads';
 
@@ -26,32 +27,6 @@ const socialSearchSites: Array<[SocialPlatform, string]> = [
   ['mastodon', 'mastodon.social OR hachyderm.io OR infosec.exchange OR fosstodon.org OR mstdn.social OR mastodon.online'],
   ['youtube', 'youtube.com'], ['instagram', 'instagram.com'], ['facebook', 'facebook.com'], ['tiktok', 'tiktok.com'], ['threads', 'threads.net']
 ];
-const tinyfishRequestTimes: number[] = [];
-let tinyfishRateLimitQueue: Promise<void> = Promise.resolve();
-
-async function waitForTinyfishQuota(): Promise<void> {
-  let release!: () => void;
-  const turn = new Promise<void>((resolve) => { release = resolve; });
-  const previous = tinyfishRateLimitQueue;
-  tinyfishRateLimitQueue = previous.then(() => turn);
-  await previous;
-  try {
-    while (true) {
-      const now = Date.now();
-      while (tinyfishRequestTimes.length && now - tinyfishRequestTimes[0] >= 3_600_000) tinyfishRequestTimes.shift();
-      const minuteRequests = tinyfishRequestTimes.filter((time) => now - time < 60_000);
-      if (minuteRequests.length < 30 && tinyfishRequestTimes.length < 500) {
-        tinyfishRequestTimes.push(now);
-        return;
-      }
-      const minuteWait = minuteRequests.length >= 30 ? minuteRequests[0] + 60_050 - now : 0;
-      const hourWait = tinyfishRequestTimes.length >= 500 ? tinyfishRequestTimes[0] + 3_600_050 - now : 0;
-      await new Promise((resolve) => setTimeout(resolve, Math.max(100, minuteWait, hourWait)));
-    }
-  } finally {
-    release();
-  }
-}
 const instagramNonProfileRoutes = new Set(['accounts', 'about', 'ar', 'challenge', 'direct', 'developer', 'emails', 'explore', 'legal', 'oauth', 'p', 'privacy', 'reel', 'reels', 'session', 'stories', 'tv', 'web']);
 const xNonProfileRoutes = new Set(['compose', 'explore', 'hashtag', 'home', 'i', 'intent', 'login', 'messages', 'notifications', 'search', 'settings', 'share']);
 const facebookProfileSuffixes = new Set(['about', 'events', 'followers', 'following', 'mentions', 'photos', 'posts', 'reels', 'reviews', 'videos']);
@@ -226,23 +201,15 @@ export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: u
   return [...found.values()];
 }
 
-async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string }> {
+export async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string }> {
   const links = new Map<string, SocialLink>();
-  const failures: string[] = [];
-  if (!config.tinyfishApiKey) return { links: [], error: 'TINYFISH_API_KEY is not configured' };
-  const searchUrl = new URL('https://api.search.tinyfish.ai/');
-  searchUrl.searchParams.set('query', companySocialSearchQuery(companyName, companyDomain));
   try {
-    await waitForTinyfishQuota();
-    const response = await fetch(searchUrl, { headers: { 'X-API-Key': config.tinyfishApiKey, Accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error(`TinyFish Search returned HTTP ${response.status}`);
-    const payload = await response.json() as { results?: Array<{ url?: unknown; title?: unknown }> };
-    if (!Array.isArray(payload.results)) throw new Error('TinyFish Search response did not contain a results array');
-    for (const link of mapSocialSearchResults(payload.results, searchUrl.href, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
+    const response = await tinyfishSearch(companySocialSearchQuery(companyName, companyDomain));
+    for (const link of mapSocialSearchResults(response.results, response.sourceUrl, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
   } catch (error) {
-    failures.push(`TinyFish: ${error instanceof Error ? error.message : String(error)}`);
+    return { links: [], error: `TinyFish: ${error instanceof Error ? error.message : String(error)}` };
   }
-  return { links: [...links.values()], error: failures.length ? failures.join('; ') : undefined };
+  return { links: [...links.values()] };
 }
 
 function normalizePublicUrl(value: string, sourceUrl: string): string {
@@ -386,7 +353,9 @@ async function fetchCompanyPage(website: string, sameSiteAs?: string): Promise<{
 }
 
 export async function fetchCompanySocialLinks(website: string): Promise<SocialLink[]> {
-  return (await fetchCompanyEnrichment(website)).socialLinks;
+  let domain = '';
+  try { domain = publicHttpUrl(website).hostname.replace(/^www\./i, ''); } catch { /* Search may still work from an empty domain. */ }
+  return (await searchCompanySocials(domain, domain)).links;
 }
 
 export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = '', companyName = ''): Promise<CompanyEnrichment> {
@@ -402,14 +371,7 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
     try { const page = await fetchCompanyPage(pageUrl, homepage.url); if (page.html) pages.push(page); }
     catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
-  let searchResult: { links: SocialLink[]; error?: string } = { links: [] };
-  if (companyName.trim() || websiteValue) {
-    try {
-      const domain = websiteValue ? publicHttpUrl(websiteValue).hostname.replace(/^www\./i, '') : '';
-      searchResult = await searchCompanySocials(companyName.trim() || domain, domain);
-    } catch (error) { searchResult.error = error instanceof Error ? error.message : String(error); }
-  }
-  const socialLinks = searchResult.links.sort((a, b) => a.platform.localeCompare(b.platform) || a.profileUrl.localeCompare(b.profileUrl));
+  const socialLinks: SocialLink[] = [];
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
   const emails = config.enableEmailExtraction
     ? pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
@@ -436,6 +398,5 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
       linkedinStatus = companySizeRetryable ? 'rate_limited' : 'failed';
     }
   }
-  const socialSearchSucceeded = companyName.trim() || websiteValue ? !searchResult.error : linkedinStatus === 'fetched' || linkedinStatus === 'no_data';
-  return { socialLinks, socialSearchSucceeded, socialSearchError: searchResult.error, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
+  return { socialLinks, socialSearchSucceeded: true, careerUrl, emails, scannedEmailPageUrls: config.enableEmailExtraction ? pages.map((page) => page.url) : [], pagesFetched: pages.length + (linkedInPage ? 1 : 0), companySize, employeeCount, companySizeRetryable, linkedinStatus, websiteError };
 }

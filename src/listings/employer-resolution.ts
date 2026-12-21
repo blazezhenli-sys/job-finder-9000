@@ -74,10 +74,17 @@ async function updateIdentity(client: PoolClient, employer: EmployerRow, identit
   const domain = identity.domain ? normalizeCompanyDomain(identity.domain) : '';
   const nameSource = identity.sources.find((source) => source === 'ats_board_page' || source === 'ats_board_title' || source === 'ats_payload' || source === 'ats_redirect') || (name ? 'ats_slug' : 'legacy');
   const domainSource = domain
-    ? (identity.sources.includes('domain_candidate') ? 'domain_candidate' : identity.sources.includes('ats_redirect') ? 'ats_redirect' : identity.sources.includes('ats_board_page') ? 'ats_board_page' : 'ats_payload')
+    ? (identity.sources.includes('tinyfish_website') ? 'tinyfish_website' : identity.sources.includes('domain_candidate') ? 'domain_candidate' : identity.sources.includes('ats_redirect') ? 'ats_redirect' : identity.sources.includes('ats_board_page') ? 'ats_board_page' : 'ats_payload')
     : '';
-  const assignments: string[] = ['identity_last_observed_at=now()', 'identity_evidence=$1', 'identity_confidence=$2'];
-  const values: unknown[] = [JSON.stringify(identity.evidence), identity.confidence];
+  const assignments: string[] = ['identity_last_observed_at=now()'];
+  const values: unknown[] = [];
+  // A failed refresh must not erase evidence or lower confidence from an
+  // earlier successful resolution. Keep prior identity metadata unless this
+  // pass found a domain or there was no usable domain to preserve.
+  if (domain || !domainForEmployer(employer)) {
+    values.push(JSON.stringify(identity.evidence)); assignments.push(`identity_evidence=$${values.length}`);
+    values.push(identity.confidence); assignments.push(`identity_confidence=$${values.length}`);
+  }
   if (name && !shouldPreserve(employer.identity_name_source) && (employer.identity_name_source === 'legacy' || employer.identity_name_source === 'ats_slug' || !employer.name)) {
     values.push(name); assignments.push(`name=$${values.length}`);
     values.push(nameSource); assignments.push(`identity_name_source=$${values.length}`);

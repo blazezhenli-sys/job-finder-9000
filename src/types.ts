@@ -129,6 +129,7 @@ export interface JobBoard {
   identityNameSource?: string;
   identityDomainSource?: string;
   identityLastObservedAt?: string | null;
+  socialEnrichmentNextAt?: string | null;
   provider: AtsProvider;
   boardIdentifier: string;
   boardUrl: string;

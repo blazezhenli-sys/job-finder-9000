@@ -7,7 +7,8 @@ import { getPreferences, pool, withTransaction } from '../db.js';
 import { config } from '../config.js';
 import type { JobBoard, NormalizedJobListing } from '../types.js';
 import { events } from '../pipeline-service.js';
-import { identityFromListings, normalizeCompanyDomain, normalizeCompanyName, resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveHtmlBoardIdentity, resolveManatalBoardIdentity, resolveWorkableBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
+import { discoverCompanyWebsiteWithTinyfish, identityFromListings, normalizeCompanyDomain, normalizeCompanyName, resolveAtsBoardIdentity, resolveBambooHrBoardIdentity, resolveHtmlBoardIdentity, resolveManatalBoardIdentity, resolveWorkableBoardIdentity, resolveWorkdayBoardIdentity } from './identity.js';
+import { searchCompanySocials } from './enrichment.js';
 import { resolveExistingBoardEmployer } from './employer-resolution.js';
 import { emailSourceKey, extractEmails } from './emails.js';
 import { withInferredSeniority } from './seniority.js';
@@ -45,7 +46,7 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
   const providerFilter = linkedInOnly ? "AND b.provider='linkedin'" : "AND b.provider <> 'linkedin'";
   const result = await pool.query(`SELECT b.*, e.name AS employer_name, e.website AS company_website,
-      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at,
+      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at, e.social_enrichment_next_at,
       CEIL(COALESCE($1::bigint, COALESCE(s.polling_interval_seconds, b.polling_interval_seconds)::bigint * 1000) / 1000.0) AS effective_polling_interval_seconds
     FROM job_boards b JOIN employers e ON e.id = b.employer_id
     LEFT JOIN linkedin_job_searches s ON s.board_id = b.id
@@ -56,6 +57,7 @@ async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
     identityDomain: row.identity_domain, identityNameSource: row.identity_name_source, identityDomainSource: row.identity_domain_source, identityLastObservedAt: row.identity_last_observed_at,
+    socialEnrichmentNextAt: row.social_enrichment_next_at,
     provider: row.provider, boardIdentifier: row.board_identifier, boardUrl: row.board_url, status: row.status, discoverySource: row.discovery_source,
     firstDiscoveredAt: row.first_discovered_at, initializedAt: row.initialized_at, lastSuccessfulPoll: row.last_successful_poll,
     lastAttemptedPoll: row.last_attempted_poll, lastNewListingDiscovered: row.last_new_listing_discovered,
@@ -193,8 +195,11 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
     console.warn(`[worker] Listing poll ${board.provider}/${board.boardIdentifier}: removed ${listings.length - uniqueListings.size} duplicate provider listing(s)`);
     listings = [...uniqueListings.values()];
   }
-  if (identityNeedsRefresh(board)) {
-    const identity = ['greenhouse', 'ashby', 'lever'].includes(board.provider)
+  const resolveIdentity = identityNeedsRefresh(board);
+  const socialDiscoveryDue = !['remotive', 'adzuna', 'linkedin'].includes(board.provider)
+    && (!board.socialEnrichmentNextAt || new Date(board.socialEnrichmentNextAt).getTime() <= Date.now());
+  if (resolveIdentity || socialDiscoveryDue) {
+    let identity = resolveIdentity ? (['greenhouse', 'ashby', 'lever'].includes(board.provider)
       ? await resolveAtsBoardIdentity(board.provider as 'greenhouse' | 'ashby' | 'lever', board.boardIdentifier, listings, board.employerName)
       : board.provider === 'workday' ? await resolveWorkdayBoardIdentity(board.boardIdentifier, listings, board.employerName)
         : board.provider === 'bamboohr' ? await resolveBambooHrBoardIdentity(board.boardIdentifier, listings, board.employerName)
@@ -203,15 +208,30 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
         : board.provider === 'jazzhr' ? await resolveHtmlBoardIdentity(board.provider, board.boardUrl || `https://${board.boardIdentifier}/apply`, listings, board.employerName)
         : board.provider === 'zoho_recruit' ? await resolveHtmlBoardIdentity(board.provider, board.boardUrl || `https://${board.boardIdentifier}/jobs/Careers`, listings, board.employerName)
         : board.provider === 'successfactors' ? await resolveHtmlBoardIdentity(board.provider, board.boardUrl || board.boardIdentifier, listings, board.employerName)
-        : identityFromListings(listings);
-    await withTransaction(async (client) => resolveExistingBoardEmployer(client, {
-      boardId: board.id,
-      currentEmployerId: board.employerId,
-      provider: board.provider,
-      boardIdentifier: board.boardIdentifier,
-      identity,
-      provisionalName: board.employerName
-    }));
+        : identityFromListings(listings)) : {
+          name: board.employerName,
+          ...(normalizeCompanyDomain(board.identityDomain || board.companyWebsite) ? { domain: normalizeCompanyDomain(board.identityDomain || board.companyWebsite) } : {}),
+          confidence: 'unknown' as const, sources: [], evidence: {}
+        };
+    if (resolveIdentity) identity = await discoverCompanyWebsiteWithTinyfish(identity, board.employerName, board.boardIdentifier);
+    const resolvedEmployerId = resolveIdentity
+      ? await withTransaction(async (client) => resolveExistingBoardEmployer(client, {
+          boardId: board.id, currentEmployerId: board.employerId, provider: board.provider,
+          boardIdentifier: board.boardIdentifier, identity, provisionalName: board.employerName
+        }))
+      : board.employerId;
+    const socialResult = await searchCompanySocials(identity.name || board.employerName, identity.domain || '');
+    const socialIntervalMs = config.companyEnrichmentIntervalMs;
+    if (!socialResult.error) {
+      await withTransaction(async (client) => {
+        for (const link of socialResult.links) await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url)
+          VALUES ($1,$2,$3,$4)
+          ON CONFLICT (employer_id, platform, profile_url) DO UPDATE SET last_seen_at=now(), is_active=true, source_url=EXCLUDED.source_url, updated_at=now()`, [resolvedEmployerId, link.platform, link.profileUrl, link.sourceUrl]);
+        await client.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_last_success_at=now(), social_enrichment_next_at=now() + ($2::text || ' milliseconds')::interval, social_enrichment_error=NULL, company_size_next_attempt_at=CASE WHEN EXISTS (SELECT 1 FROM company_social_links WHERE employer_id=$1 AND platform='linkedin' AND is_active) THEN now() ELSE company_size_next_attempt_at END, updated_at=now() WHERE id=$1`, [resolvedEmployerId, socialIntervalMs]);
+      });
+    } else {
+      await pool.query(`UPDATE employers SET social_enrichment_last_attempted_at=now(), social_enrichment_next_at=now() + ($2::text || ' milliseconds')::interval, social_enrichment_error=$3, updated_at=now() WHERE id=$1`, [resolvedEmployerId, socialIntervalMs, socialResult.error]);
+    }
   }
   const observedIds = listings.map((listing) => listing.providerJobId);
   const existing = await pool.query(`SELECT id, provider_job_id, first_observed_at, is_active, consecutive_missing_checks,
