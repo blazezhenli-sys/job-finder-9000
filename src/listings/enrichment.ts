@@ -73,6 +73,16 @@ function companySizeFromRange(start: number, end: number | null): string {
   return 'unknown';
 }
 
+function companySizeFromEmployeeCount(count: number | null): string {
+  if (count === null || count < 1) return 'unknown';
+  if (count <= 10) return 'micro';
+  if (count <= 50) return 'small';
+  if (count <= 200) return 'medium';
+  if (count <= 1_000) return 'large';
+  if (count <= 10_000) return 'enterprise';
+  return 'mega_enterprise';
+}
+
 export function employeeCountFromLinkedInHtml(html: string): number | null {
   const match = html.match(/"numberOfEmployees"\s*:\s*\{\s*"value"\s*:\s*(\d{1,9})\b/i);
   if (!match) return null;
@@ -387,8 +397,11 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
     try {
       const linkedIn = await fetchCompanyPage(linkedInPage.profileUrl);
       if (linkedIn.html) {
-        companySize = companySizeFromLinkedInHtml(linkedIn.html);
         employeeCount = employeeCountFromLinkedInHtml(linkedIn.html);
+        // Prefer LinkedIn's stated range. When it only exposes an exact count,
+        // use that count to assign the same company size band.
+        companySize = companySizeFromLinkedInHtml(linkedIn.html);
+        if (companySize === 'unknown') companySize = companySizeFromEmployeeCount(employeeCount);
         linkedinStatus = companySize !== 'unknown' || employeeCount !== null ? 'fetched' : 'no_data';
       }
     } catch (error) {
