@@ -192,11 +192,12 @@ function isRelevantCompanyResult(title: string, companyName: string, companyDoma
   if (directNames.some((name) => titleKey === name)) return true;
 
   const ignored = new Set(['company', 'limited', 'incorporated', 'inc', 'llc', 'ltd', 'corp', 'corporation', 'group', 'the', 'and', 'for', 'of']);
-  const nameTokens = companyName.toLowerCase().match(/[a-z0-9]+/g)?.filter((token) => token.length >= 3 && !ignored.has(token)) ?? [];
-  if (nameTokens.length <= 1) return false;
+  const nameTokens = [companyName, ...aliases].flatMap((name) => name.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+    .filter((token) => token.length >= 6 && !ignored.has(token));
+  if (!nameTokens.length) return false;
   const titleTokens = new Set(cleanTitle.toLowerCase().match(/[a-z0-9]+/g) ?? []);
   const matchedTokens = new Set(nameTokens.filter((token) => titleTokens.has(token)));
-  return matchedTokens.size >= 2;
+  return matchedTokens.size >= 1;
 }
 
 export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: unknown }>, sourceUrl: string, companyName: string, companyDomain: string): SocialLink[] {
