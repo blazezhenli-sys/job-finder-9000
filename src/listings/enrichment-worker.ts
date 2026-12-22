@@ -104,7 +104,7 @@ async function processTask(task: { employerId: string; taskId: string }) {
       }
     });
     const error = [enrichment.websiteError, enrichment.socialSearchError].filter(Boolean).join('; ') || undefined;
-    await finishTask(task.taskId, task.employerId, { status: enrichment.socialSearchSucceeded ? 'completed' : 'failed', linksFound: links.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, socialSearchSucceeded: enrichment.socialSearchSucceeded, error });
+    await finishTask(task.taskId, task.employerId, { status: enrichment.socialSearchSucceeded ? 'completed' : 'failed', linksFound: enrichment.socialLinks.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, socialSearchSucceeded: enrichment.socialSearchSucceeded, error });
   } catch (error) {
     await finishTask(task.taskId, task.employerId, { status: 'failed', linksFound: 0, emailsFound: 0, pagesFetched: 0, error: error instanceof Error ? error.message : String(error), linkedinStatus: 'not_checked' });
   }
