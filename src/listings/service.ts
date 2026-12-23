@@ -46,7 +46,7 @@ async function runWithConcurrency<T>(items: T[], concurrency: number, worker: (i
 async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
   const providerFilter = linkedInOnly ? "AND b.provider='linkedin'" : "AND b.provider <> 'linkedin'";
   const result = await pool.query(`SELECT b.*, e.name AS employer_name, e.website AS company_website,
-      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at, e.social_enrichment_next_at,
+      e.identity_domain, e.identity_name_source, e.identity_domain_source, e.identity_last_observed_at,
       CEIL(COALESCE($1::bigint, COALESCE(s.polling_interval_seconds, b.polling_interval_seconds)::bigint * 1000) / 1000.0) AS effective_polling_interval_seconds
     FROM job_boards b JOIN employers e ON e.id = b.employer_id
     LEFT JOIN linkedin_job_searches s ON s.board_id = b.id
@@ -57,7 +57,6 @@ async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
     identityDomain: row.identity_domain, identityNameSource: row.identity_name_source, identityDomainSource: row.identity_domain_source, identityLastObservedAt: row.identity_last_observed_at,
-    socialEnrichmentNextAt: row.social_enrichment_next_at,
     provider: row.provider, boardIdentifier: row.board_identifier, boardUrl: row.board_url, status: row.status, discoverySource: row.discovery_source,
     firstDiscoveredAt: row.first_discovered_at, initializedAt: row.initialized_at, lastSuccessfulPoll: row.last_successful_poll,
     lastAttemptedPoll: row.last_attempted_poll, lastNewListingDiscovered: row.last_new_listing_discovered,
@@ -197,7 +196,7 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   }
   const resolveIdentity = identityNeedsRefresh(board);
   const socialDiscoveryDue = !['remotive', 'adzuna', 'linkedin'].includes(board.provider)
-    && (!board.socialEnrichmentNextAt || new Date(board.socialEnrichmentNextAt).getTime() <= Date.now());
+    && (!board.identityLastObservedAt || new Date(board.identityLastObservedAt).getTime() <= Date.now() - 7 * 86_400_000);
   if (resolveIdentity || socialDiscoveryDue) {
     let identity = resolveIdentity ? (['greenhouse', 'ashby', 'lever'].includes(board.provider)
       ? await resolveAtsBoardIdentity(board.provider as 'greenhouse' | 'ashby' | 'lever', board.boardIdentifier, listings, board.employerName)
