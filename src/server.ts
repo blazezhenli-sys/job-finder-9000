@@ -13,6 +13,7 @@ import { jobCategoryLabels, LISTING_CLASSIFICATION_VERSION, loadTechnologyTaxono
 import { getMarketDashboard, getMarketTrends } from './listings/analytics.js';
 import type { AtsProvider, AuthorClassification, JobListingStatus, NormalizedPost, OpportunityStatus, SignalCategory } from './types.js';
 import { normalizeCompanyDomain } from './listings/identity.js';
+import { deleteEmployerIfOrphaned } from './listings/employer-resolution.js';
 import { getCompanySocialSignals } from './company-signals.js';
 import { normalizeRedlistenWebhook, verifyRedlistenSignature } from './redlisten-webhook.js';
 import { installRealtimeWebSocket } from './realtime.js';
@@ -692,6 +693,7 @@ app.post('/api/job-boards', async (request, reply) => {
   const board = await withTransaction(async (client) => {
     const companyWebsite = body.companyWebsite?.trim() ?? '';
     const employer = await client.query(`INSERT INTO employers (name, website, identity_domain, identity_name_source, identity_domain_source) VALUES ($1,$2,$3,'manual',CASE WHEN $3='' THEN 'legacy' ELSE 'manual' END) ON CONFLICT (name, website) DO UPDATE SET updated_at=now() RETURNING id`, [employerName, companyWebsite, normalizeCompanyDomain(companyWebsite)]);
+    const existingBoard = await client.query('SELECT employer_id FROM job_boards WHERE provider=$1 AND board_identifier=$2 FOR UPDATE', [body.provider, identifier]);
   const workdayParts = body.provider === 'workday' ? identifier.split('|') : [];
   const host = body.provider === 'linkedin' ? 'linkedin.com/jobs/search' : body.provider === 'greenhouse' ? 'boards.greenhouse.io' : body.provider === 'ashby' ? 'jobs.ashbyhq.com' : body.provider === 'lever' ? 'jobs.lever.co' : body.provider === 'workday' ? workdayParts[0] : body.provider === 'workable' ? `apply.workable.com/${identifier}` : body.provider === 'jazzhr' ? identifier : body.provider === 'successfactors' ? identifier.replace(/^https?:\/\//, '') : body.provider === 'bamboohr' ? `${identifier}.bamboohr.com/careers` : body.provider === 'zoho_recruit' ? `${identifier}/jobs/Careers` : body.provider === 'manatal' ? `careers-page.com/${identifier}` : body.provider === 'remotive' ? 'remotive.com/remote-jobs' : 'adzuna.com';
   const defaultBoardUrl = body.provider === 'workday' && workdayParts.length === 3
@@ -699,6 +701,8 @@ app.post('/api/job-boards', async (request, reply) => {
     : body.provider === 'linkedin' ? `https://${host}` : `https://${host}/${identifier}`;
     const minimumInterval = body.provider === 'linkedin' ? 60 : 3_600;
     const result = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=EXCLUDED.employer_id, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [employer.rows[0].id, body.provider, identifier, body.boardUrl?.trim() || defaultBoardUrl, body.discoverySource?.trim() || 'manual', Math.max(minimumInterval, Number(body.pollingIntervalSeconds) || 3_600)]);
+    const previousEmployerId = existingBoard.rows[0]?.employer_id as string | undefined;
+    if (previousEmployerId && previousEmployerId !== employer.rows[0].id) await deleteEmployerIfOrphaned(client, previousEmployerId);
     return result.rows[0];
   });
   return reply.code(201).send(board);

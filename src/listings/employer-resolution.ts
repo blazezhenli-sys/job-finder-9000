@@ -65,6 +65,14 @@ export function matchEmployer(rows: EmployerRow[], identity: CompanyIdentity, cu
   return current;
 }
 
+export async function deleteEmployerIfOrphaned(client: PoolClient, employerId: string | null | undefined) {
+  if (!employerId) return;
+  await client.query(`DELETE FROM employers e
+    WHERE e.id=$1
+      AND NOT EXISTS (SELECT 1 FROM job_boards b WHERE b.employer_id=e.id)
+      AND NOT EXISTS (SELECT 1 FROM job_listings l WHERE l.employer_id=e.id)`, [employerId]);
+}
+
 function shouldPreserve(source: string): boolean {
   return source === 'manual';
 }
@@ -105,7 +113,10 @@ export async function ensureEmployerForBoard(client: PoolClient, input: BoardIde
   const matched = matchEmployer(rows, input.identity, input.currentEmployerId);
   if (matched) {
     await updateIdentity(client, matched, input.identity, input.provisionalName);
-    if (input.boardId && matched.id !== input.currentEmployerId) await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [matched.id, input.boardId]);
+    if (input.boardId && matched.id !== input.currentEmployerId) {
+      await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [matched.id, input.boardId]);
+      await deleteEmployerIfOrphaned(client, input.currentEmployerId);
+    }
     return matched.id;
   }
   const name = input.identity.name || input.provisionalName || input.boardIdentifier;
@@ -117,7 +128,10 @@ export async function ensureEmployerForBoard(client: PoolClient, input: BoardIde
       identity_last_observed_at=now(), updated_at=now()
     RETURNING id`, [name, domain ? `https://${domain}` : '', domain, input.identity.sources.find((source) => source === 'ats_board_page' || source === 'ats_board_title' || source === 'ats_payload' || source === 'ats_redirect' || source === 'domain_candidate') ?? (name ? 'ats_slug' : 'legacy'), domain ? (input.identity.sources.includes('domain_candidate') ? 'domain_candidate' : input.identity.sources.includes('ats_redirect') ? 'ats_redirect' : input.identity.sources.includes('ats_board_page') ? 'ats_board_page' : 'ats_payload') : 'legacy', input.identity.confidence, JSON.stringify(input.identity.evidence)]);
   const employerId = inserted.rows[0].id as string;
-  if (input.boardId) await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [employerId, input.boardId]);
+  if (input.boardId) {
+    await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [employerId, input.boardId]);
+    if (employerId !== input.currentEmployerId) await deleteEmployerIfOrphaned(client, input.currentEmployerId);
+  }
   return employerId;
 }
 
