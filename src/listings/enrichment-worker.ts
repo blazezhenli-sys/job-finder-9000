@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { trackTask } from '../metrics.js';
 import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
-import { fetchCompanyEnrichment } from './enrichment.js';
+import { companySizeFromEmployeeCount, fetchCompanyEnrichment } from './enrichment.js';
 import { emailSourceKey } from './emails.js';
 import { normalizeCompanyDomain } from './identity.js';
 
@@ -80,11 +80,14 @@ async function processTask(task: { employerId: string; taskId: string }) {
   await pool.query(`UPDATE company_enrichment_tasks SET status='running', started_at=now() WHERE id=$1`, [task.taskId]);
   events.emit('company-enrichment-task', { taskId: task.taskId, employerId: task.employerId, status: 'running' });
   try {
-    const employer = await pool.query(`SELECT e.name, e.website, e.verified_domain, e.identity_domain,
+    const employer = await pool.query(`SELECT e.name, e.website, e.verified_domain, e.identity_domain, e.employee_count,
       (SELECT profile_url FROM company_social_links WHERE employer_id=e.id AND platform='linkedin' AND is_active ORDER BY last_seen_at DESC LIMIT 1) AS linkedin_url
       FROM employers e WHERE e.id=$1`, [task.employerId]);
     const website = enrichmentWebsite(employer.rows[0] ?? {});
     const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '', employer.rows[0]?.name ?? '');
+    const savedEmployeeCount = employer.rows[0]?.employee_count == null ? null : Number(employer.rows[0].employee_count);
+    const sizeFromCount = companySizeFromEmployeeCount(savedEmployeeCount ?? enrichment.employeeCount);
+    const companySize = enrichment.companySize === 'unknown' ? sizeFromCount : enrichment.companySize;
     const emails = enrichment.emails;
     await withTransaction(async (client) => {
       if (config.enableEmailExtraction) for (const email of emails) {
@@ -104,7 +107,7 @@ async function processTask(task: { employerId: string; taskId: string }) {
       }
     });
     const error = [enrichment.websiteError, enrichment.socialSearchError].filter(Boolean).join('; ') || undefined;
-    await finishTask(task.taskId, task.employerId, { status: enrichment.socialSearchSucceeded ? 'completed' : 'failed', linksFound: enrichment.socialLinks.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize: enrichment.companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, socialSearchSucceeded: enrichment.socialSearchSucceeded, error });
+    await finishTask(task.taskId, task.employerId, { status: enrichment.socialSearchSucceeded ? 'completed' : 'failed', linksFound: enrichment.socialLinks.length, emailsFound: emails.length, pagesFetched: enrichment.pagesFetched, careerUrl: enrichment.careerUrl, companySize, employeeCount: enrichment.employeeCount, companySizeRetryable: enrichment.companySizeRetryable, linkedinStatus: enrichment.linkedinStatus, socialSearchSucceeded: enrichment.socialSearchSucceeded, error });
   } catch (error) {
     await finishTask(task.taskId, task.employerId, { status: 'failed', linksFound: 0, emailsFound: 0, pagesFetched: 0, error: error instanceof Error ? error.message : String(error), linkedinStatus: 'not_checked' });
   }

@@ -702,7 +702,7 @@ app.post('/api/job-boards', async (request, reply) => {
     const minimumInterval = body.provider === 'linkedin' ? 60 : 3_600;
     const result = await client.query(`INSERT INTO job_boards (employer_id, provider, board_identifier, board_url, discovery_source, polling_interval_seconds) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (provider, board_identifier) DO UPDATE SET employer_id=EXCLUDED.employer_id, board_url=EXCLUDED.board_url, discovery_source=EXCLUDED.discovery_source, polling_interval_seconds=EXCLUDED.polling_interval_seconds, status='active', updated_at=now() RETURNING *`, [employer.rows[0].id, body.provider, identifier, body.boardUrl?.trim() || defaultBoardUrl, body.discoverySource?.trim() || 'manual', Math.max(minimumInterval, Number(body.pollingIntervalSeconds) || 3_600)]);
     const previousEmployerId = existingBoard.rows[0]?.employer_id as string | undefined;
-    if (previousEmployerId && previousEmployerId !== employer.rows[0].id) await deleteEmployerIfOrphaned(client, previousEmployerId);
+    if (previousEmployerId && previousEmployerId !== employer.rows[0].id) await deleteEmployerIfOrphaned(client, previousEmployerId, employer.rows[0].id);
     return result.rows[0];
   });
   return reply.code(201).send(board);

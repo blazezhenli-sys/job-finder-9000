@@ -65,8 +65,17 @@ export function matchEmployer(rows: EmployerRow[], identity: CompanyIdentity, cu
   return current;
 }
 
-export async function deleteEmployerIfOrphaned(client: PoolClient, employerId: string | null | undefined) {
-  if (!employerId) return;
+export async function deleteEmployerIfOrphaned(client: PoolClient, employerId: string | null | undefined, survivorId?: string | null) {
+  if (!employerId || !survivorId || employerId === survivorId) return;
+  await client.query(`UPDATE employers AS survivor
+    SET company_size=CASE
+          WHEN survivor.company_size IN ('', 'unknown') AND source.company_size NOT IN ('', 'unknown') THEN source.company_size
+          ELSE survivor.company_size
+        END,
+        employee_count=COALESCE(survivor.employee_count, source.employee_count),
+        updated_at=now()
+    FROM employers AS source
+    WHERE source.id=$1 AND survivor.id=$2`, [employerId, survivorId]);
   await client.query(`DELETE FROM employers e
     WHERE e.id=$1
       AND NOT EXISTS (SELECT 1 FROM job_boards b WHERE b.employer_id=e.id)
@@ -115,7 +124,7 @@ export async function ensureEmployerForBoard(client: PoolClient, input: BoardIde
     await updateIdentity(client, matched, input.identity, input.provisionalName);
     if (input.boardId && matched.id !== input.currentEmployerId) {
       await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [matched.id, input.boardId]);
-      await deleteEmployerIfOrphaned(client, input.currentEmployerId);
+      await deleteEmployerIfOrphaned(client, input.currentEmployerId, matched.id);
     }
     return matched.id;
   }
@@ -130,7 +139,7 @@ export async function ensureEmployerForBoard(client: PoolClient, input: BoardIde
   const employerId = inserted.rows[0].id as string;
   if (input.boardId) {
     await client.query('UPDATE job_boards SET employer_id=$1, updated_at=now() WHERE id=$2', [employerId, input.boardId]);
-    if (employerId !== input.currentEmployerId) await deleteEmployerIfOrphaned(client, input.currentEmployerId);
+    if (employerId !== input.currentEmployerId) await deleteEmployerIfOrphaned(client, input.currentEmployerId, employerId);
   }
   return employerId;
 }

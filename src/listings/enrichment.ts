@@ -73,7 +73,7 @@ function companySizeFromRange(start: number, end: number | null): string {
   return 'unknown';
 }
 
-function companySizeFromEmployeeCount(count: number | null): string {
+export function companySizeFromEmployeeCount(count: number | null): string {
   if (count === null || count < 1) return 'unknown';
   if (count <= 10) return 'micro';
   if (count <= 50) return 'small';
