@@ -401,7 +401,7 @@ export async function detectMarketSignals(snapshotDate = isoDate(new Date())) {
       CROSS JOIN LATERAL jsonb_object_keys(latest.specialty_counts || baseline.specialty_counts) AS specialties(value)
     )
     SELECT composition_values.*, e.name AS employer_name FROM composition_values JOIN employers e ON e.id=composition_values.employer_id
-    WHERE recent_successful_boards > 0 AND baseline_successful_boards > 0 AND active_engineering >= 3
+    WHERE recent_successful_boards > 0 AND baseline_successful_boards > 0 AND composition_values.active_engineering >= 3
       AND abs(COALESCE(recent_share,0) - COALESCE(baseline_share,0)) >= 0.25`, [snapshotDate]);
   for (const row of compositionShifts.rows) {
     const evidence = await pool.query(`SELECT l.id FROM job_listings l JOIN job_boards b ON b.id=l.board_id WHERE l.is_active AND b.employer_id=$1 AND l.engineering_specialties ? $2 ORDER BY l.first_observed_at DESC LIMIT 25`, [row.employer_id, row.specialty]);
