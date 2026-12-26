@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import { config } from '../config.js';
 import { extractEmails, type EmailObservation } from './emails.js';
-import { tinyfishSearch } from './tinyfish.js';
+import { TinyfishQuotaUnavailableError, tinyfishSearch } from './tinyfish.js';
 
 export type SocialPlatform = 'linkedin' | 'x' | 'github' | 'bluesky' | 'mastodon' | 'youtube' | 'instagram' | 'facebook' | 'tiktok' | 'threads';
 
@@ -212,12 +212,13 @@ export function mapSocialSearchResults(results: Array<{ url?: unknown; title?: u
   return [...found.values()];
 }
 
-export async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string }> {
+export async function searchCompanySocials(companyName: string, companyDomain: string): Promise<{ links: SocialLink[]; error?: string; quotaRetryAt?: Date }> {
   const links = new Map<string, SocialLink>();
   try {
     const response = await tinyfishSearch(companySocialSearchQuery(companyName, companyDomain));
     for (const link of mapSocialSearchResults(response.results, response.sourceUrl, companyName, companyDomain)) links.set(`${link.platform}:${link.profileUrl}`, link);
   } catch (error) {
+    if (error instanceof TinyfishQuotaUnavailableError) return { links: [], quotaRetryAt: error.retryAt };
     return { links: [], error: `TinyFish: ${error instanceof Error ? error.message : String(error)}` };
   }
   return { links: [...links.values()] };

@@ -52,11 +52,12 @@ async function boardRows(linkedInOnly: boolean): Promise<JobBoard[]> {
     LEFT JOIN linkedin_job_searches s ON s.board_id = b.id
     WHERE b.status = 'active'
     ${providerFilter}
-    AND (COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (COALESCE($1::bigint, COALESCE(s.polling_interval_seconds, b.polling_interval_seconds)::bigint * 1000) * CASE WHEN (SELECT o.listings_seen FROM listing_board_observations o WHERE o.board_id=b.id ORDER BY o.observed_at DESC LIMIT 1)=0 THEN 5 ELSE 1 END * interval '1 millisecond') <= now())
+    AND ((COALESCE(b.last_attempted_poll, b.last_successful_poll) IS NULL OR COALESCE(b.last_attempted_poll, b.last_successful_poll) + (COALESCE($1::bigint, COALESCE(s.polling_interval_seconds, b.polling_interval_seconds)::bigint * 1000) * CASE WHEN (SELECT o.listings_seen FROM listing_board_observations o WHERE o.board_id=b.id ORDER BY o.observed_at DESC LIMIT 1)=0 THEN 5 ELSE 1 END * interval '1 millisecond') <= now()) OR (b.resolution_next_attempt_at IS NOT NULL AND b.resolution_next_attempt_at <= now()))
     ORDER BY COALESCE(b.last_attempted_poll, b.last_successful_poll) NULLS FIRST, b.created_at`, [config.listingsBoardEligibilityIntervalMs]);
   return result.rows.map((row) => ({
     id: row.id, employerId: row.employer_id, employerName: row.employer_name, companyWebsite: row.company_website,
     identityDomain: row.identity_domain, identityNameSource: row.identity_name_source, identityDomainSource: row.identity_domain_source, identityLastObservedAt: row.identity_last_observed_at,
+    resolutionNextAttemptAt: row.resolution_next_attempt_at,
     provider: row.provider, boardIdentifier: row.board_identifier, boardUrl: row.board_url, status: row.status, discoverySource: row.discovery_source,
     firstDiscoveredAt: row.first_discovered_at, initializedAt: row.initialized_at, lastSuccessfulPoll: row.last_successful_poll,
     lastAttemptedPoll: row.last_attempted_poll, lastNewListingDiscovered: row.last_new_listing_discovered,
@@ -203,7 +204,10 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
   const resolveIdentity = identityNeedsRefresh(board);
   const socialDiscoveryDue = !['remotive', 'adzuna', 'linkedin'].includes(board.provider)
     && (!board.identityLastObservedAt || new Date(board.identityLastObservedAt).getTime() <= Date.now() - 7 * 86_400_000);
-  if (resolveIdentity || socialDiscoveryDue) {
+  const resolutionRetryDue = Boolean(board.resolutionNextAttemptAt && new Date(board.resolutionNextAttemptAt).getTime() <= Date.now());
+  let resolutionRetryAt: Date | undefined;
+  const resolutionAttempted = resolveIdentity || socialDiscoveryDue || resolutionRetryDue;
+  if (resolutionAttempted) {
     let identity = resolveIdentity ? (['greenhouse', 'ashby', 'lever'].includes(board.provider)
       ? await resolveAtsBoardIdentity(board.provider as 'greenhouse' | 'ashby' | 'lever', board.boardIdentifier, listings, board.employerName)
       : board.provider === 'workday' ? await resolveWorkdayBoardIdentity(board.boardIdentifier, listings, board.employerName)
@@ -227,7 +231,10 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
       : board.employerId;
     const socialResult = await searchCompanySocials(identity.name || board.employerName, identity.domain || '');
     const socialIntervalMs = config.companyEnrichmentIntervalMs;
-    if (!socialResult.error) {
+    if (socialResult.quotaRetryAt) {
+      resolutionRetryAt = socialResult.quotaRetryAt;
+      console.info(`[worker] Deferred identity/social discovery for ${board.provider}/${board.boardIdentifier} until TinyFish quota resets at ${resolutionRetryAt.toISOString()}`);
+    } else if (!socialResult.error) {
       await withTransaction(async (client) => {
         for (const link of socialResult.links) await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url)
           VALUES ($1,$2,$3,$4)
@@ -394,6 +401,11 @@ async function processBoard(board: JobBoard, preferences: Awaited<ReturnType<typ
     await client.query(`UPDATE job_boards SET current_role_count=(SELECT count(*)::int FROM job_listings WHERE board_id=$1 AND is_active), initialized_at=COALESCE(initialized_at, now()), last_successful_poll=now(), last_attempted_poll=now(), last_new_listing_discovered=CASE WHEN $2 > 0 THEN now() ELSE last_new_listing_discovered END, consecutive_failure_count=0, last_error=NULL, updated_at=now() WHERE id=$1`, [board.id, newCount]);
     await client.query(`INSERT INTO listing_board_observations (board_id, listings_seen, active_engineering, new_listings, new_engineering, missing_listings) VALUES ($1,$2,$3,$4,$5,$6)`, [board.id, listings.length, engineeringCount, baseline ? 0 : newCount, baseline ? 0 : newEngineeringCount, missingCount]);
   });
+  if (resolutionRetryAt) {
+    await pool.query('UPDATE job_boards SET resolution_next_attempt_at=$2, updated_at=now() WHERE id=$1', [board.id, resolutionRetryAt]);
+  } else if (resolutionAttempted) {
+    await pool.query('UPDATE job_boards SET resolution_next_attempt_at=NULL WHERE id=$1', [board.id]);
+  }
   if (changedListingIds.size) {
     const changed = await pool.query(`SELECT l.id, l.board_id, l.provider, l.provider_job_id, l.title, l.description, l.department, l.team, l.location,
         l.secondary_locations, l.remote_mode, l.geographic_restrictions, l.employment_type, l.seniority, l.compensation,
