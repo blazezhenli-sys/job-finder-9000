@@ -99,10 +99,16 @@ async function finishPollTask(taskId: string, result: PollTaskResult) {
   events.emit('listing-task', { taskId, ...result });
 }
 
-async function queuePollTask(board: JobBoard): Promise<string | null> {
+async function queuePollTasks(boards: JobBoard[]): Promise<Array<{ board: JobBoard; taskId: string }>> {
+  if (!boards.length) return [];
+  const boardById = new Map(boards.map((board) => [board.id, board]));
   const result = await pool.query(`INSERT INTO listing_poll_tasks (board_id, status)
-    VALUES ($1, 'queued') ON CONFLICT DO NOTHING RETURNING id`, [board.id]);
-  return result.rows[0]?.id ?? null;
+    SELECT board_id, 'queued' FROM unnest($1::uuid[]) AS due(board_id)
+    ON CONFLICT DO NOTHING RETURNING id, board_id`, [boards.map((board) => board.id)]);
+  return result.rows.flatMap((row) => {
+    const board = boardById.get(row.board_id as string);
+    return board ? [{ board, taskId: row.id as string }] : [];
+  });
 }
 
 async function markFailure(board: JobBoard, error: unknown): Promise<string> {
@@ -431,11 +437,7 @@ async function pollListingLane(linkedInOnly: boolean) {
         AND COALESCE(started_at, queued_at) < now() - interval '30 minutes'
         AND board_id IN (SELECT id FROM job_boards WHERE ${taskProviderFilter})`);
     const preferences = await getPreferences();
-    const queued = [];
-    for (const board of await boardRows(linkedInOnly)) {
-      const taskId = await queuePollTask(board);
-      if (taskId) queued.push({ board, taskId });
-    }
+    const queued = await queuePollTasks(await boardRows(linkedInOnly));
     if (queued.length) events.emit('listing-task', { status: 'queued', count: queued.length, lane: linkedInOnly ? 'linkedin' : 'boards' });
     await runWithConcurrency(queued, config.listingsPollConcurrency, async ({ board, taskId }) => {
       try { await processBoard(board, preferences, taskId); }
