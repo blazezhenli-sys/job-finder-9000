@@ -6,6 +6,13 @@ function isoDate(date: Date): string {
 
 export async function runDailyMarketSnapshot(snapshotDate = isoDate(new Date())) {
   await withTransaction(async (client) => {
+    // Keep employers used by this snapshot alive until its metrics are written.
+    // Entity resolution can concurrently reassign a board and delete its old
+    // employer; KEY SHARE makes that delete wait for this transaction.
+    await client.query(`SELECT e.id FROM employers e
+      WHERE EXISTS (SELECT 1 FROM job_boards b WHERE b.employer_id=e.id)
+         OR EXISTS (SELECT 1 FROM job_listings l WHERE l.employer_id=e.id)
+      FOR KEY SHARE OF e`);
     const coverage = await client.query(`WITH stable_boards AS (
         SELECT b.id, b.employer_id
         FROM job_boards b JOIN listing_board_observations o ON o.board_id=b.id
