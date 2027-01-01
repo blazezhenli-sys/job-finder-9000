@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { trackTask } from '../metrics.js';
 import { pool, withTransaction } from '../db.js';
 import { events } from '../pipeline-service.js';
-import { companySizeFromEmployeeCount, fetchCompanyEnrichment } from './enrichment.js';
+import { companySizeFromEmployeeCount, fetchCompanyEnrichment, type SocialLink } from './enrichment.js';
 import { emailSourceKey } from './emails.js';
 import { normalizeCompanyDomain } from './identity.js';
 
@@ -83,13 +83,19 @@ async function processTask(task: { employerId: string; taskId: string }) {
     const employer = await pool.query(`SELECT e.name, e.website, e.verified_domain, e.identity_domain, e.employee_count,
       (SELECT profile_url FROM company_social_links WHERE employer_id=e.id AND platform='linkedin' AND is_active ORDER BY last_seen_at DESC LIMIT 1) AS linkedin_url
       FROM employers e WHERE e.id=$1`, [task.employerId]);
+    const existingSocialLinks = await pool.query(`SELECT platform, profile_url, source_url
+      FROM company_social_links WHERE employer_id=$1 AND is_active`, [task.employerId]);
+    const knownSocialLinks: SocialLink[] = existingSocialLinks.rows.map((row) => ({ platform: row.platform as SocialLink['platform'], profileUrl: row.profile_url, sourceUrl: row.source_url }));
     const website = enrichmentWebsite(employer.rows[0] ?? {});
-    const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '', employer.rows[0]?.name ?? '');
+    const enrichment = await fetchCompanyEnrichment(website, employer.rows[0]?.linkedin_url ?? '', employer.rows[0]?.name ?? '', knownSocialLinks);
     const savedEmployeeCount = employer.rows[0]?.employee_count == null ? null : Number(employer.rows[0].employee_count);
     const sizeFromCount = companySizeFromEmployeeCount(savedEmployeeCount ?? enrichment.employeeCount);
     const companySize = enrichment.companySize === 'unknown' ? sizeFromCount : enrichment.companySize;
     const emails = enrichment.emails;
     await withTransaction(async (client) => {
+      for (const link of enrichment.socialLinks) await client.query(`INSERT INTO company_social_links (employer_id, platform, profile_url, source_url)
+        VALUES ($1,$2,$3,$4)
+        ON CONFLICT (employer_id, platform, profile_url) DO UPDATE SET last_seen_at=now(), is_active=true, source_url=EXCLUDED.source_url, updated_at=now()`, [task.employerId, link.platform, link.profileUrl, link.sourceUrl]);
       if (config.enableEmailExtraction) for (const email of emails) {
         const canonical = await client.query(`INSERT INTO company_emails (employer_id, email, category) VALUES ($1,$2,$3)
           ON CONFLICT (employer_id, email) DO UPDATE SET category=EXCLUDED.category, is_active=true, last_seen_at=now(), updated_at=now() RETURNING id`, [task.employerId, email.email, email.category]);

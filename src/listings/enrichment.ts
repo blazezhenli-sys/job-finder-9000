@@ -370,7 +370,7 @@ export async function fetchCompanySocialLinks(website: string): Promise<SocialLi
   return (await searchCompanySocials(domain, domain)).links;
 }
 
-export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = '', companyName = ''): Promise<CompanyEnrichment> {
+export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl = '', companyName = '', knownSocialLinks: SocialLink[] = []): Promise<CompanyEnrichment> {
   let homepage: { url: string; html: string } | undefined;
   let websiteError: string | undefined;
   const websiteValue = website.trim();
@@ -383,7 +383,16 @@ export async function fetchCompanyEnrichment(website: string, knownLinkedInUrl =
     try { const page = await fetchCompanyPage(pageUrl, homepage.url); if (page.html) pages.push(page); }
     catch { /* Keep usable homepage evidence when linked pages fail. */ }
   }
-  const socialLinks: SocialLink[] = [];
+  const knownPlatforms = new Set(knownSocialLinks.map((link) => link.platform));
+  if (knownLinkedInUrl) knownPlatforms.add('linkedin');
+  const websiteLinks = new Map<string, SocialLink>();
+  for (const page of pages) {
+    for (const link of extractSocialLinks(page.html, page.url)) {
+      if (knownPlatforms.has(link.platform)) continue;
+      websiteLinks.set(`${link.platform}:${link.profileUrl}`, link);
+    }
+  }
+  const socialLinks = [...websiteLinks.values()];
   const careerUrl = pages.map((page) => extractCareerUrl(page.html, page.url)).find(Boolean) ?? '';
   const emails = config.enableEmailExtraction
     ? pages.flatMap((page) => extractEmails(page.html, page.url, 'company_page'))
